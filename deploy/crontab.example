@@ -1,0 +1,10 @@
+# garmin-steps — example crontab for user `openclaw` (install with `crontab -e`,
+# or use deploy/install-cron.sh which converts a Pacific time for you).
+#
+# Ubuntu's cron runs in the SERVER's timezone (America/New_York on wavebeam) and
+# does not support CRON_TZ. Pacific and Eastern change DST on the same dates, so
+# PT = ET - 3h year-round: 05:30 PT == 08:30 ET.
+#
+# Sync at 05:30 PT, plus a midday refresh at 12:30 PT so "today so far" is useful.
+30 8  * * * $HOME/.local/bin/garmin-steps sync >> $HOME/.local/state/garmin-steps/sync.log 2>&1 # garmin-steps
+30 15 * * * $HOME/.local/bin/garmin-steps sync >> $HOME/.local/state/garmin-steps/sync.log 2>&1 # garmin-steps

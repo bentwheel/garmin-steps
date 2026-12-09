@@ -1,0 +1,10 @@
+# Copy to ~/.config/garmin-steps/config.toml (all keys optional; defaults shown).
+# Every key can also be set via env var GARMIN_STEPS_<KEY>, e.g. GARMIN_STEPS_TZ.
+# Env vars win over this file. GARMIN_STEPS_CONFIG points at an alternate file.
+
+db_path       = "~/.local/share/garmin-steps/garmin-steps.db"
+tokens_dir    = "~/.config/garmin-steps/tokens"
+weekly_target = 50000
+week_start    = "monday"                # any weekday name
+tz            = "America/Los_Angeles"   # all "today"/week logic uses this, never server time
+stale_hours   = 18                      # report is stale if last good sync is older than this

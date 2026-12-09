@@ -1,0 +1,31 @@
+[project]
+name = "garmin-steps"
+version = "0.1.0"
+description = "Pull daily steps and workouts from Garmin Connect into SQLite and print a weekly step-goal report."
+readme = "README.md"
+authors = [
+    { name = "C. Seth Lester" }
+]
+requires-python = ">=3.12"
+# Direct dependencies are pinned exactly; uv.lock pins everything transitively.
+dependencies = [
+    "garminconnect==0.3.22",
+    "curl_cffi==0.17.1",
+    "tzdata==2025.3",
+]
+
+[project.scripts]
+garmin-steps = "garmin_steps.cli:main"
+
+[dependency-groups]
+dev = [
+    "pytest==9.0.2",
+]
+
+[build-system]
+requires = ["uv_build>=0.13.13,<0.14.0"]
+build-backend = "uv_build"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"

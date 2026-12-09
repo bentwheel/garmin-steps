@@ -1,0 +1,23 @@
+# Secrets / local state — never commit
+.env
+.env.*
+tokens/
+garmin_tokens.json
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+config.toml
+!deploy/config.example.toml
+
+# Python / tooling
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+dist/
+build/
+*.egg-info/
+.DS_Store

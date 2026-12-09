@@ -1,0 +1,16 @@
+# Optional alternative to cron. Install as a *user* unit:
+#   mkdir -p ~/.config/systemd/user
+#   cp deploy/systemd/garmin-steps-sync.* ~/.config/systemd/user/
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now garmin-steps-sync.timer
+# User timers only run while the user has a session unless lingering is enabled,
+# which needs root once:  sudo loginctl enable-linger openclaw
+[Unit]
+Description=Sync Garmin Connect steps and activities into SQLite
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/garmin-steps sync
+# Exit 3 (auth expired) / 4 (rate limited) mark the unit failed; see `journalctl --user -u garmin-steps-sync`.

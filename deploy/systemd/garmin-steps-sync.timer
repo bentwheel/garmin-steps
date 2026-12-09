@@ -1,0 +1,13 @@
+[Unit]
+Description=Daily garmin-steps sync
+
+[Timer]
+# systemd accepts an explicit timezone here, so no ET/PT arithmetic is needed.
+OnCalendar=*-*-* 05:30:00 America/Los_Angeles
+OnCalendar=*-*-* 12:30:00 America/Los_Angeles
+# Spread load a little and catch up after downtime.
+RandomizedDelaySec=5min
+Persistent=true
+
+[Install]
+WantedBy=timers.target
