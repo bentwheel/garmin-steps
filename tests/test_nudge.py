@@ -291,11 +291,59 @@ def test_cli(week, cfg, monkeypatch, capsys):
     assert r["suppressed"] is True and r["suppressed_reason"] == "NUDGE already sent today"
 
 
-def test_cli_without_db(cfg, monkeypatch, capsys):
+@pytest.mark.parametrize("flags, silent_output", [([], ""), (["--sentinel"], "NO_ALERT\n")])
+def test_output_with_and_without_sentinel(week, cfg, monkeypatch, capsys, flags, silent_output):
     monkeypatch.setattr(cli, "load_config", lambda path: cfg)
-    assert cli.main(["nudge"]) == 1
+
+    def run(hhmm, *extra):
+        assert cli.main(["nudge", "--now", f"2026-12-07T{hhmm}", *flags, *extra]) == 0
+        out, err = capsys.readouterr()
+        assert err == ""
+        return out
+
+    week(MON, today=9000)
+    assert run(HALF) == silent_output                     # on pace
+    week(MON, today=0)
+    assert run("21:31") == silent_output                  # outside the active window
+    alert = run(HALF)
+    assert "more steps" in alert or "to go" in alert or "steps left" in alert
+    assert "NO_ALERT" not in alert and len(alert.splitlines()) == 1
+    assert run(HALF) == silent_output                     # already sent today
+    assert "hasn't synced since 14:45" in run("17:46")    # a stale notice is an alert
+    assert run("17:47") == silent_output
+
+
+@pytest.mark.parametrize("flags", [[], ["--sentinel"]])
+def test_json_sentinel_mirrors_the_text_output(week, cfg, monkeypatch, capsys, flags):
+    monkeypatch.setattr(cli, "load_config", lambda path: cfg)
+    for today, sentinel in ((9000, True), (0, False), (0, True)):  # on pace, alert, already sent
+        week(MON, today=today)
+        assert cli.main(["nudge", "--json", "--now", f"2026-12-07T{HALF}", *flags]) == 0
+        r = json.loads(capsys.readouterr().out)
+        assert r["sentinel"] is sentinel and r["send"] is not sentinel
+
+
+@pytest.mark.parametrize("flags", [[], ["--sentinel"], ["--json"], ["--sentinel", "--dry-run"]])
+@pytest.mark.parametrize("problem, code, message", [
+    ("missing", 1, "run `garmin-steps sync` first"),
+    ("outdated", 1, "Database needs upgrade"),
+    ("corrupt", 1, "Cannot use"),
+    ("config", 2, "Config error"),
+])
+def test_errors_never_write_to_stdout(tmp_path, monkeypatch, capsys, flags, problem, code, message):
+    path = tmp_path / "x.db"
+    monkeypatch.setenv("GARMIN_STEPS_CONFIG", str(tmp_path / "none.toml"))
+    monkeypatch.setenv("GARMIN_STEPS_DB_PATH", str(path))
+    if problem == "outdated":
+        path.touch()
+    elif problem == "corrupt":
+        path.write_text("not a database\n" * 100)
+    elif problem == "config":
+        monkeypatch.setenv("GARMIN_STEPS_WEEKLY_FLOOR", "-1")
+    assert cli.main(["nudge", *flags]) == code
     out, err = capsys.readouterr()
-    assert out == "" and "run `garmin-steps sync` first" in err and not cfg.db_path.exists()
+    assert out == "" and message in err
+    assert path.exists() is (problem in ("outdated", "corrupt"))
 
 
 @pytest.mark.parametrize("message, delivered", [("hello", "got: hello"), ("", "")])

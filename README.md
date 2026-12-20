@@ -32,7 +32,7 @@ hasn't synced successfully in more than 36 hours, the report says so on its own 
 - `garmin-steps login`: interactive login (email, password, MFA). Saves only OAuth tokens, never the password.
 - `garmin-steps sync [--days N]`: upserts the last N days (default 10) of daily stats, activities, sleep and weigh-ins. It's idempotent, because Garmin revises recent days.
 - `garmin-steps report [--json] [--date YYYY-MM-DD] [--section steps,workouts,sleep,weight]`: runs fully offline and opens the DB read-only. The default is all sections.
-- `garmin-steps nudge [--now ISO] [--json] [--dry-run]`: prints a one-line alert when the weekly step floor is at risk, and nothing otherwise. See [Nudges](#nudges).
+- `garmin-steps nudge [--now ISO] [--json] [--dry-run] [--sentinel]`: prints a one-line alert when the weekly step floor is at risk, and otherwise nothing (or `NO_ALERT` with `--sentinel`). See [Nudges](#nudges).
 
 Uses [python-garminconnect](https://github.com/cyberjunky/python-garminconnect) 0.3.x (the
 post-March-2026 auth flow; it does not use `garth`). That library needs Python ≥ 3.12, so
@@ -214,6 +214,18 @@ prints nothing and exits 0.
 👟 5,150 more steps today keeps the 50k floor on track. That's ~50 min of walking.
 ```
 
+### Output
+
+| situation | stdout | stderr | exit code |
+| --- | --- | --- | --- |
+| alert to send, including a stale-data notice | the message | empty | 0 |
+| nothing to send (`OK` or suppressed) | empty, or exactly `NO_ALERT` with `--sentinel` | empty | 0 |
+| error: no database, schema behind, bad config | empty | the reason | non-zero |
+
+Use `--sentinel` when a model relays the output. An explicit marker is easier to match than
+empty output, which can look like a failed command. Leave it off for `deploy/nudge-cron.sh`
+and anything else that sends stdout whenever it isn't empty.
+
 ### Levels
 
 The first match wins. *Elapsed* is the fraction of the active window that has passed, and
@@ -243,7 +255,7 @@ already says `OK` stays silent, because steps only go up.
 - At most 3 messages are sent per day, counting the `STALE` notice.
 
 Printing an alert records it in `nudge_log` as sent. `--dry-run` doesn't record. `--json`
-does, and always prints the full evaluation:
+does, and always prints the full evaluation, with or without `--sentinel`:
 
 ```jsonc
 {
@@ -252,6 +264,7 @@ does, and always prints the full evaluation:
   "level": "NUDGE",                     // OK | NUDGE | PUSH | OUT_OF_REACH | STALE
   "message": "👟 5,150 more …",          // null when OK; still present when suppressed
   "send": true,                         // whether the plain command prints the message
+  "sentinel": false,                    // the opposite: true if `--sentinel` would print NO_ALERT
   "suppressed": false, "suppressed_reason": null,
   "sent_today": [],                     // levels sent earlier today
   "numbers": {

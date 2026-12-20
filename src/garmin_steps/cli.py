@@ -96,7 +96,7 @@ def cmd_report(cfg: Config, args: argparse.Namespace) -> int:
 
 
 def cmd_nudge(cfg: Config, args: argparse.Namespace) -> int:
-    from .nudge import run_nudge
+    from .nudge import NO_ALERT, run_nudge
 
     now = args.now
     if now and now.tzinfo is None:
@@ -109,6 +109,8 @@ def cmd_nudge(cfg: Config, args: argparse.Namespace) -> int:
         print(json.dumps(result, indent=2))
     elif result["send"]:
         print(result["message"])
+    elif args.sentinel:
+        print(NO_ALERT)
     return 0
 
 
@@ -170,6 +172,8 @@ def build_parser() -> argparse.ArgumentParser:
                                                      "configured TZ unless it has an offset)")
     nudge.add_argument("--json", action="store_true", help="always print the full evaluation (see README)")
     nudge.add_argument("--dry-run", action="store_true", help="don't record the alert as sent")
+    nudge.add_argument("--sentinel", action="store_true",
+                       help="print NO_ALERT instead of nothing when there is no alert to send")
     nudge.set_defaults(func=cmd_nudge)
     return p
 

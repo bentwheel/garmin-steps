@@ -30,6 +30,7 @@ SCHEMA_VERSION = 1
 PACE_FACTOR = 0.8
 STALE_DATA_HOURS = 3
 MAX_PER_DAY = 3  # everything sent counts, including the STALE notice
+NO_ALERT = "NO_ALERT"  # printed by `nudge --sentinel` when there is nothing to send
 DEFAULT_CADENCE = 105  # steps/min
 WALK_TYPES = tuple(k for k, label in TYPE_LABELS.items() if label == "walk")
 RANK = {"NUDGE": 1, "PUSH": 2, "OUT_OF_REACH": 3}
@@ -161,13 +162,15 @@ def evaluate(conn: sqlite3.Connection, cfg: Config, now: datetime | None = None)
     sent = [r[0] for r in conn.execute(
         "SELECT level FROM nudge_log WHERE date = ? ORDER BY sent_at", (today.isoformat(),))]
     reason = _suppress_reason(sent, level, inside) if message else None
+    send = message is not None and reason is None
     return {
         "schema_version": SCHEMA_VERSION,
         "evaluated_at": local.isoformat(timespec="seconds"),
         "date": today.isoformat(),
         "level": level,
         "message": message,
-        "send": message is not None and reason is None,
+        "send": send,
+        "sentinel": not send,  # `--sentinel` text output would be NO_ALERT
         "suppressed": reason is not None,
         "suppressed_reason": reason,
         "sent_today": sent,
