@@ -1,16 +1,115 @@
 {
-  "_fixture_note": "Synthetic values. Key structure follows garminconnect 0.3.22 source/typed models; not yet recorded live. Regenerate with scripts/record_fixtures.py.",
+  "_fixture_note": "Key structure recorded live from Garmin by scripts/record_fixtures.py; every value is synthetic.",
   "data": [
     {
-      "userProfileId": 12345,
+      "uuid": "REDACTED",
+      "userProfilePk": 0,
       "calendarDate": "2026-12-10",
-      "totalSteps": 8123,
-      "dailyStepGoal": 7000,
-      "moderateIntensityMinutes": 12,
-      "vigorousIntensityMinutes": 4,
-      "restingHeartRate": 54,
-      "totalDistanceMeters": 6300,
-      "activeKilocalories": 410.0
+      "source": "REDACTED",
+      "includesWellnessData": false,
+      "includesActivityData": false,
+      "wellnessChronology": {
+        "startTimestampGmt": "REDACTED",
+        "startTimestampLocal": "REDACTED",
+        "endTimestampGmt": "REDACTED",
+        "endTimestampLocal": "REDACTED",
+        "totalDurationInMillis": 0
+      },
+      "movement": {
+        "steps": {
+          "goal": 7000,
+          "value": 8123,
+          "distanceInMeters": 0.0
+        },
+        "pushes": {},
+        "floorsAscended": {
+          "goal": 0,
+          "value": 0,
+          "distanceInMeters": 0.0
+        },
+        "floorsDescended": {
+          "value": 0,
+          "distanceInMeters": 0.0
+        }
+      },
+      "calories": {
+        "burnedResting": 0,
+        "burnedActive": 0,
+        "burnedTotal": 0
+      },
+      "heartRate": {
+        "minValue": 0,
+        "maxValue": 0,
+        "restingValue": 54
+      },
+      "intensityMinutes": {
+        "goal": 0,
+        "moderate": 12,
+        "vigorous": 4
+      },
+      "stress": {
+        "avgLevel": 0,
+        "maxLevel": 0,
+        "restProportion": 0.0,
+        "activityProportion": 0.0,
+        "uncategorizedProportion": 0.0,
+        "lowStressProportion": 0.0,
+        "mediumStressProportion": 0.0,
+        "highStressProportion": 0.0,
+        "qualifier": "REDACTED",
+        "totalDurationInMillis": 0,
+        "restDurationInMillis": 0,
+        "activityDurationInMillis": 0,
+        "uncategorizedDurationInMillis": 0,
+        "lowStressDurationInMillis": 0,
+        "mediumStressDurationInMillis": 0,
+        "highStressDurationInMillis": 0
+      },
+      "bodyBattery": {
+        "minValue": 0,
+        "maxValue": 0,
+        "chargedValue": 0,
+        "drainedValue": 0,
+        "latestValue": 0,
+        "featureVersion": "REDACTED",
+        "dynamicFeedbackEvent": {
+          "eventTimestampGmt": "REDACTED",
+          "bodyBatteryLevel": "REDACTED",
+          "feedbackShortType": "REDACTED",
+          "feedbackLongType": "REDACTED"
+        },
+        "endOfDayDynamicFeedbackEvent": {
+          "eventTimestampGmt": "REDACTED",
+          "bodyBatteryLevel": "REDACTED",
+          "feedbackShortType": "REDACTED",
+          "feedbackLongType": "REDACTED"
+        },
+        "activityEvents": [
+          {
+            "eventType": "REDACTED",
+            "eventStartTimeGmt": "REDACTED",
+            "eventStartTimeLocal": "REDACTED",
+            "bodyBatteryImpact": 0,
+            "feedbackType": "REDACTED",
+            "shortFeedback": "REDACTED",
+            "deviceId": 0,
+            "durationInMillis": 0
+          }
+        ]
+      },
+      "hydration": {},
+      "respiration": {
+        "avgValue": 0,
+        "maxValue": 0,
+        "minValue": 0,
+        "latestValue": 0,
+        "latestTimestampGmt": "REDACTED",
+        "algorithmVersion": 0
+      },
+      "pulseOx": {
+        "avgAltitudeInMeters": 0.0
+      },
+      "jetLag": {}
     }
   ]
 }

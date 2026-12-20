@@ -1,45 +1,211 @@
 {
-  "_fixture_note": "Synthetic values. Key structure follows garminconnect 0.3.22 source/typed models; not yet recorded live. Regenerate with scripts/record_fixtures.py.",
+  "_fixture_note": "Key structure recorded live from Garmin by scripts/record_fixtures.py; every value is synthetic.",
   "dailySleepDTO": {
-    "id": 12345,
-    "userProfilePK": 12345,
+    "id": 0,
+    "userProfilePK": 0,
     "calendarDate": "2026-12-10",
     "sleepTimeSeconds": 25920,
     "napTimeSeconds": 0,
-    "sleepWindowConfirmed": true,
+    "sleepWindowConfirmed": false,
+    "sleepWindowConfirmationType": "REDACTED",
     "sleepStartTimestampGMT": 1796888280000,
     "sleepEndTimestampGMT": 1796914920000,
     "sleepStartTimestampLocal": 1796859480000,
     "sleepEndTimestampLocal": 1796886120000,
+    "autoSleepStartTimestampGMT": null,
+    "autoSleepEndTimestampGMT": null,
+    "sleepQualityTypePK": null,
+    "sleepResultTypePK": null,
+    "unmeasurableSleepSeconds": 0,
     "deepSleepSeconds": 4800,
     "lightSleepSeconds": 15420,
     "remSleepSeconds": 5700,
     "awakeSleepSeconds": 1620,
-    "avgSleepHRV": 47.0,
-    "avgSpO2": 95.0,
-    "averageRespirationValue": 14.0,
+    "deviceRemCapable": false,
+    "retro": false,
+    "sleepFromDevice": false,
+    "averageRespirationValue": 0.0,
+    "lowestRespirationValue": 0.0,
+    "highestRespirationValue": 0.0,
+    "awakeCount": 0,
+    "avgSleepStress": 0.0,
+    "ageGroup": "REDACTED",
+    "avgHeartRate": 0.0,
+    "sleepScoreFeedback": "REDACTED",
+    "sleepScoreInsight": "REDACTED",
+    "sleepScorePersonalizedInsight": "REDACTED",
     "sleepScores": {
+      "totalDuration": {
+        "qualifierKey": "REDACTED",
+        "optimalStart": 0.0,
+        "optimalEnd": 0.0
+      },
+      "stress": {
+        "qualifierKey": "REDACTED",
+        "optimalStart": 0.0,
+        "optimalEnd": 0.0
+      },
+      "awakeCount": {
+        "qualifierKey": "REDACTED",
+        "optimalStart": 0.0,
+        "optimalEnd": 0.0
+      },
       "overall": {
         "value": 78,
-        "qualifierKey": "FAIR"
+        "qualifierKey": "REDACTED"
       },
-      "totalDuration": {
-        "qualifierKey": "FAIR"
+      "remPercentage": {
+        "value": 0,
+        "qualifierKey": "REDACTED",
+        "optimalStart": 0.0,
+        "optimalEnd": 0.0,
+        "idealStartInSeconds": 0.0,
+        "idealEndInSeconds": 0.0
+      },
+      "restlessness": {
+        "qualifierKey": "REDACTED",
+        "optimalStart": 0.0,
+        "optimalEnd": 0.0
+      },
+      "lightPercentage": {
+        "value": 0,
+        "qualifierKey": "REDACTED",
+        "optimalStart": 0.0,
+        "optimalEnd": 0.0,
+        "idealStartInSeconds": 0.0,
+        "idealEndInSeconds": 0.0
       },
       "deepPercentage": {
-        "value": 19,
-        "qualifierKey": "GOOD"
+        "value": 0,
+        "qualifierKey": "REDACTED",
+        "optimalStart": 0.0,
+        "optimalEnd": 0.0,
+        "idealStartInSeconds": 0.0,
+        "idealEndInSeconds": 0.0
       }
+    },
+    "sleepVersion": 0,
+    "sleepNeed": {
+      "userProfilePk": 0,
+      "calendarDate": "REDACTED",
+      "deviceId": 0,
+      "timestampGmt": "REDACTED",
+      "baseline": 0,
+      "actual": 0,
+      "feedback": "REDACTED",
+      "trainingFeedback": "REDACTED",
+      "sleepHistoryAdjustment": "REDACTED",
+      "hrvAdjustment": "REDACTED",
+      "napAdjustment": "REDACTED",
+      "displayedForTheDay": false,
+      "recommendedBedtimeStartMins": 0,
+      "recommendedBedtimeEndMins": 0,
+      "preferredActivityTracker": false
+    },
+    "nextSleepNeed": {
+      "userProfilePk": 0,
+      "calendarDate": "REDACTED",
+      "deviceId": 0,
+      "timestampGmt": "REDACTED",
+      "baseline": 0,
+      "actual": 0,
+      "feedback": "REDACTED",
+      "trainingFeedback": "REDACTED",
+      "sleepHistoryAdjustment": "REDACTED",
+      "hrvAdjustment": "REDACTED",
+      "napAdjustment": "REDACTED",
+      "displayedForTheDay": false,
+      "recommendedBedtimeStartMins": 0,
+      "recommendedBedtimeEndMins": 0,
+      "preferredActivityTracker": false
+    },
+    "sleepAlignment": {
+      "userId": 0,
+      "calendarDate": "REDACTED",
+      "deviceId": 0,
+      "isPreferredActivityTracker": false,
+      "sleepNeedBaselineMins": 0,
+      "optimalSleepWindowStartMins": 0,
+      "optimalSleepWindowEndMins": 0,
+      "status": "REDACTED",
+      "optimalSleepWindowMidpointMins": 0,
+      "lastSleepMidpointMins": 0
     }
   },
   "sleepMovement": [
     {
-      "startGMT": "2026-12-10T07:38:00.0",
-      "endGMT": "2026-12-10T07:39:00.0",
+      "startGMT": "REDACTED",
+      "endGMT": "REDACTED",
       "activityLevel": 0.0
     }
   ],
+  "remSleepData": false,
+  "sleepLevels": [
+    {
+      "startGMT": "REDACTED",
+      "endGMT": "REDACTED",
+      "activityLevel": 0.0
+    }
+  ],
+  "sleepRestlessMoments": [
+    {
+      "value": 0,
+      "startGMT": 0
+    }
+  ],
+  "restlessMomentsCount": 0,
+  "wellnessEpochRespirationDataDTOList": [
+    {
+      "startTimeGMT": 0,
+      "respirationValue": 0.0
+    }
+  ],
+  "wellnessEpochRespirationAveragesList": [
+    {
+      "epochEndTimestampGmt": 0,
+      "respirationAverageValue": 0.0,
+      "respirationHighValue": null,
+      "respirationLowValue": null
+    }
+  ],
+  "respirationVersion": 0,
+  "sleepHeartRate": [
+    {
+      "value": 0,
+      "startGMT": 0
+    }
+  ],
+  "sleepStress": [
+    {
+      "value": 0,
+      "startGMT": 0
+    }
+  ],
+  "sleepBodyBattery": [
+    {
+      "value": 0,
+      "startGMT": 0
+    }
+  ],
+  "skinTempDataExists": false,
+  "hrvData": [
+    {
+      "value": 0.0,
+      "startGMT": 0
+    }
+  ],
+  "breathingDisruptionData": [
+    {
+      "value": 0,
+      "startGMT": 0,
+      "endGMT": 0
+    }
+  ],
+  "avgSkinTempDeviationC": 0.0,
+  "avgSkinTempDeviationF": 0.0,
   "avgOvernightHrv": 48.0,
   "hrvStatus": "BALANCED",
-  "restingHeartRate": 54
+  "bodyBatteryChange": 0,
+  "skinTempCalibrationDays": 0,
+  "restingHeartRate": 0
 }

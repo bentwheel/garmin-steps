@@ -18,9 +18,13 @@ from collections import Counter, defaultdict
 from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
+from . import db
 from .config import WEEKDAYS, Config
 
 SCHEMA_VERSION = 1
+
+# A source with no successful sync for longer than this gets its own warning line.
+SOURCE_FAILING_HOURS = 36
 
 # Short labels for the text report; JSON always uses Garmin's raw typeKey.
 TYPE_LABELS = {
@@ -109,6 +113,19 @@ def _last_ok_sync(conn: sqlite3.Connection) -> datetime | None:
     return datetime.fromisoformat(row[0]) if row and row[0] else None
 
 
+def build_sources(conn: sqlite3.Connection, cfg: Config, now: datetime) -> dict:
+    """Per-source freshness, independent of `stale` (which covers steps only)."""
+    sources = {}
+    for name, last in db.source_last_success(conn).items():
+        age = None if last is None else (now - last).total_seconds() / 3600
+        sources[name] = {
+            "last_success": last and last.astimezone(cfg.tz).isoformat(timespec="seconds"),
+            "last_success_age_hours": None if age is None else round(age, 1),
+            "failing": age is None or age > SOURCE_FAILING_HOURS,
+        }
+    return sources
+
+
 def build_report(conn: sqlite3.Connection, cfg: Config, report_date: date | None = None,
                  now: datetime | None = None) -> dict:
     now = now or datetime.now(timezone.utc)
@@ -156,6 +173,7 @@ def build_report(conn: sqlite3.Connection, cfg: Config, report_date: date | None
         "stale_reasons": reasons,
         "last_sync": last_sync.astimezone(cfg.tz).isoformat(timespec="seconds") if last_sync else None,
         "last_sync_age_hours": age_hours,
+        "sources": build_sources(conn, cfg, now),
         "week": {
             "start": week_start.isoformat(),
             "end": week_end.isoformat(),
@@ -220,6 +238,19 @@ def _stale_line(r: dict) -> str:
     )
 
 
+def _source_lines(sources: dict) -> list[str]:
+    lines = []
+    for name, s in sources.items():
+        if not s["failing"]:
+            continue
+        if s["last_success"]:
+            since = f"failing since {datetime.fromisoformat(s['last_success']):%b %-d}"
+        else:
+            since = "has never succeeded"
+        lines.append(f"⚠ {name.capitalize()} sync {since}")
+    return lines
+
+
 def _steps_lines(r: dict) -> list[str]:
     s = r["steps"]
     elapsed = r["week"]["days_elapsed"]
@@ -268,6 +299,8 @@ def _workouts_line(r: dict) -> str:
 def render_text(r: dict) -> str:
     """Render whichever sections the report contains; lines without data are omitted."""
     lines = [_stale_line(r)] if r["stale"] else []
+    # Shown whatever the sections: a failing source must never just disappear.
+    lines += _source_lines(r.get("sources", {}))
     if "steps" in r:
         lines += _steps_lines(r)
     if "workouts" in r:
@@ -319,6 +352,7 @@ def build_sleep(conn: sqlite3.Connection, cfg: Config, d: date) -> dict:
     last_week = _sleep_rows(conn, prev_start, week_start - timedelta(days=1))
     recent = _sleep_rows(conn, d - timedelta(days=SLEEP_LOOKBACK_DAYS), d)
     last = next((r for r in this_week if r["date"] == d.isoformat()), None)
+    rhr = conn.execute("SELECT resting_hr FROM daily WHERE date = ?", (d.isoformat(),)).fetchone()
 
     return {
         "target_hours": cfg.sleep_target_hours,
@@ -335,6 +369,7 @@ def build_sleep(conn: sqlite3.Connection, cfg: Config, d: date) -> dict:
             "score": last["sleep_score"],
             "avg_overnight_hrv": last["avg_overnight_hrv"],
             "hrv_status": last["hrv_status"],
+            "resting_hr": rhr[0] if rhr else None,
         },
         "this_week": {
             "start": week_start.isoformat(),
@@ -387,6 +422,8 @@ def _sleep_lines(sl: dict) -> list[str]:
             if ln["avg_overnight_hrv"] is not None:
                 hrv += f" ({round(ln['avg_overnight_hrv'])} ms)"
             line += f" · HRV {hrv}"
+        if ln["resting_hr"] is not None:
+            line += f" · RHR {ln['resting_hr']}"
         lines.append(line)
 
     tw, lw = sl["this_week"], sl["last_week"]
@@ -525,7 +562,7 @@ def compose_report(conn: sqlite3.Connection, cfg: Config, report_date: date | No
                    now: datetime | None = None, sections: tuple[str, ...] = SECTIONS) -> dict:
     """The full report: build_report's steps/workouts plus sleep and weight, filtered to `sections`.
 
-    Top-level metadata (dates, staleness) is always present; `last_week` is kept
+    Top-level metadata (dates, staleness, sources) is always present; `last_week` is kept
     whenever steps or workouts are.
     """
     r = build_report(conn, cfg, report_date=report_date, now=now)

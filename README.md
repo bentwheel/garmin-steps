@@ -9,7 +9,7 @@ $ garmin-steps report
 Steps: 21,480 / 50,000 this week (Mon–Wed) — 51 ahead of pace
 Today: 7,130 needed to stay on track (4 days left) · 1,240 so far
 Workouts: 3h 25m across 4 activities (2 run, 1 hike, 1 strength) · 95 intensity min · last week 4h 10m, 61,020 steps
-Sleep: 7h 12m last night (11:38p–7:02a), score 78 · deep 1h 20m, REM 1h 35m, light 4h 17m, awake 27m · HRV balanced (48 ms)
+Sleep: 7h 12m last night (11:38p–7:02a), score 78 · deep 1h 20m, REM 1h 35m, light 4h 17m, awake 27m · HRV balanced (48 ms) · RHR 52
 Sleep week: avg 7h 1m, score 76 (last wk 7h 25m, score 80) · 2h 57m short of 8h/night over 3 nights
 Weight: 182.4 lb (2 days ago) · 7-day avg 182.9 over 3 days, down 0.6 vs prior week, down 2.1 vs 30 days ago
 ```
@@ -22,9 +22,16 @@ If the data is stale, the report begins with an extra line:
 ⚠ STALE DATA — last sync Tue Dec 8 05:30 PST (25.5h ago); last successful sync 25.5h ago (> 18h); no step data for yesterday (2026-12-08). Numbers below may be incomplete.
 ```
 
+Each data source (steps and activities, sleep, weight) is also tracked separately. If one
+hasn't synced successfully in more than 36 hours, the report says so on its own line:
+
+```
+⚠ Sleep sync failing since Dec 18
+```
+
 - `garmin-steps login`: interactive login (email, password, MFA). Saves only OAuth tokens, never the password.
 - `garmin-steps sync [--days N]`: upserts the last N days (default 10) of daily stats, activities, sleep and weigh-ins. It's idempotent, because Garmin revises recent days.
-- `garmin-steps report [--json] [--date YYYY-MM-DD] [--section steps,workouts,sleep,weight]`: runs fully offline from the DB. The default is all sections.
+- `garmin-steps report [--json] [--date YYYY-MM-DD] [--section steps,workouts,sleep,weight]`: runs fully offline and opens the DB read-only. The default is all sections.
 
 Uses [python-garminconnect](https://github.com/cyberjunky/python-garminconnect) 0.3.x (the
 post-March-2026 auth flow; it does not use `garth`). That library needs Python ≥ 3.12, so
@@ -33,25 +40,47 @@ system Python or sudo.
 
 ## Install (Ubuntu 22.04, as user `openclaw`, no sudo)
 
+| what | where |
+| --- | --- |
+| code and venv | `/home/openclaw/apps/garmin-steps` |
+| command | `~/.local/bin/garmin-steps`, a symlink into the venv |
+| config | `~/.config/garmin-steps/config.toml` |
+| tokens | `~/.config/garmin-steps/tokens/` |
+| database | `~/.local/share/garmin-steps/garmin-steps.db` |
+
 ```bash
 # 1. uv (installs to ~/.local/bin)
 curl -LsSf https://astral.sh/uv/install.sh | sh
 source ~/.local/bin/env            # or open a new shell
 
-# 2. Code (private repo: use a deploy key or `gh auth login` on the host)
-git clone git@github.com:bentwheel/garmin-steps.git ~/garmin-steps
-cd ~/garmin-steps
+# 2. Code (public repo: no credentials needed)
+mkdir -p ~/apps
+git clone https://github.com/bentwheel/garmin-steps.git ~/apps/garmin-steps
+cd ~/apps/garmin-steps
 
 # 3. Python 3.12 + pinned dependencies from uv.lock into ./.venv
 #    (uv downloads a user-level CPython 3.12; the system 3.10 is untouched)
 uv sync --frozen --no-dev
 
 # 4. Put the command on PATH
-ln -sf ~/garmin-steps/.venv/bin/garmin-steps ~/.local/bin/garmin-steps
+mkdir -p ~/.local/bin
+ln -sfn ~/apps/garmin-steps/.venv/bin/garmin-steps ~/.local/bin/garmin-steps
 garmin-steps --help
+
+# 5. Config (optional: every key has a default)
+mkdir -p ~/.config/garmin-steps
+cp deploy/config.example.toml ~/.config/garmin-steps/config.toml
 ```
 
-To upgrade later, run `cd ~/garmin-steps && git pull && uv sync --frozen --no-dev`.
+To upgrade later:
+
+```bash
+cd ~/apps/garmin-steps && git pull --ff-only && uv sync --frozen --no-dev
+garmin-steps sync    # also applies any database upgrade; `report` refuses to run until it has
+```
+
+The repo is public. Tokens, config and the database live outside the checkout, and
+`.gitignore` covers them in case a copy ends up inside it.
 
 ## First login
 
@@ -136,6 +165,7 @@ For report date **D**, which defaults to today in `tz`:
 - **intensity minutes**: from the week start through D. `total = moderate + 2 × vigorous`, Garmin-style, and the raw values are also given.
 - **last_week**: total steps, workout time and intensity minutes for the previous full week.
 - **stale**: true when there has been no successful sync in the last `stale_hours`, or when D−1 has no step data. A missing night of sleep or a missing weigh-in never makes the report stale.
+- **sources**: for each of steps (with activities), sleep and weight, the time of its last successful sync. A source is `failing` after more than 36 hours without one, or if it has never had one. The warning appears even when `--section` leaves that source out. Success means that Garmin answered, so a night without data or a week without weigh-ins is not a failure. This is independent of `stale`.
 
 ### Sleep
 
@@ -143,7 +173,7 @@ Each night is dated by Garmin's `calendarDate`, which is the morning you woke up
 
 - **last night**: the sleep row dated D. It shows total sleep, bed→wake times, sleep score,
   the deep/REM/light/awake breakdown, and the HRV status and overnight average when Garmin
-  provides them. If the row is missing, the report says "last night's sleep not synced yet".
+  provides them, then the day's resting heart rate (RHR). If the row is missing, the report says "last night's sleep not synced yet".
   That's normal when the watch hasn't synced since you woke up.
 - **this week**: nights dated from the week start through D. It reports the night count,
   average duration and average score, compared with last week's averages.
@@ -169,8 +199,8 @@ Weigh-ins are sparse, so the report never interpolates between them.
 ## JSON schema (`report --json`, `schema_version` 1)
 
 Field names and meanings stay stable within a `schema_version`. Fields may be added, but
-changing or removing one bumps the version. 0.2.0 added `sleep`, `weight` and `sections`
-without changing any existing field.
+changing or removing one bumps the version. 0.2.0 added `sleep`, `weight` and `sections`,
+and 0.2.1 added `sources` and `sleep.last_night.resting_hr`, without changing any existing field.
 
 `--section` keeps the top-level metadata (everything up to `week`) and only the chosen
 sections. `last_week` is included whenever `steps` or `workouts` is.
@@ -185,6 +215,13 @@ sections. `last_week` is included whenever `steps` or `workouts` is.
   "stale_reasons": [],                  // human-readable strings, empty when fresh
   "last_sync": "2026-12-10T05:30:12-08:00",  // last *successful* sync, or null
   "last_sync_age_hours": 1.5,           // or null
+  "sources": {                          // always all three, whatever --section says
+    "steps":  {"last_success": "2026-12-10T05:30:12-08:00",   // or null if never
+               "last_success_age_hours": 1.5,                 // or null
+               "failing": false},                             // > 36h ago, or never
+    "sleep":  {"last_success": "2026-12-10T05:30:12-08:00", "last_success_age_hours": 1.5, "failing": false},
+    "weight": {"last_success": "2026-12-10T05:30:12-08:00", "last_success_age_hours": 1.5, "failing": false}
+  },
   "week": {
     "start": "2026-12-07", "end": "2026-12-13",
     "week_start_day": "monday",
@@ -230,7 +267,8 @@ sections. `last_week` is included whenever `steps` or `workouts` is.
       "total_s": 25920, "deep_s": 4800, "light_s": 15420, "rem_s": 5700, "awake_s": 1620,
       "score": 78,                      // nullable, as are all fields below
       "avg_overnight_hrv": 48.0,        // ms
-      "hrv_status": "BALANCED"          // Garmin's label, e.g. BALANCED, UNBALANCED, LOW
+      "hrv_status": "BALANCED",         // Garmin's label, e.g. BALANCED, UNBALANCED, LOW
+      "resting_hr": 52                  // bpm, from that day's daily stats
     },
     "this_week": {
       "start": "2026-12-07", "end": "2026-12-10",
@@ -264,7 +302,7 @@ sections. `last_week` is included whenever `steps` or `workouts` is.
 | code | meaning |
 | --- | --- |
 | 0 | success (a stale report still exits 0; check `stale`). A partial sync also exits 0: steps were saved, but sleep and/or weight failed. It prints a warning to stderr and logs `PARTIAL: …` in `sync_log`. |
-| 1 | error (network failure, or no database yet for `report`) |
+| 1 | error (network failure, or for `report`: no database yet, or one that needs `garmin-steps sync` to upgrade it) |
 | 2 | usage or config error |
 | 3 | Garmin auth expired. Run `garmin-steps login` |
 | 4 | Garmin rate limit (429) persisted after backoff |
@@ -296,6 +334,7 @@ The SQLite tables are:
 - `sleep(date PK, sleep_start_local, sleep_end_local, total_s, deep_s, light_s, rem_s, awake_s, sleep_score, avg_overnight_hrv, hrv_status, fetched_at)`
 - `weight(sample_pk PK, date, measured_at_local, weight_g, body_fat_pct, source, fetched_at)`. A day can have several weigh-ins.
 - `sync_log(run_at, ok, message)`
+- `source_sync(source PK, last_success)`, with one row each for `steps`, `sleep` and `weight`
 - `schema_migrations(version PK, applied_at)`
 
 Values are stored in raw metric units (seconds, grams, metres) and converted only for
@@ -303,13 +342,20 @@ display. `fetched_at` and `run_at` are UTC ISO-8601. The `*_local` columns hold 
 time where the event happened. When a sync covers a window, it also removes activities and
 weigh-ins in that window that were deleted on Garmin.
 
-Schema changes are numbered migrations in `db.py`. `sync` and `report` apply any pending
-ones automatically when they open the database. The 0.1.0 → 0.2.0 upgrade adds
-`daily.resting_hr` and the `sleep` and `weight` tables, and keeps all existing data.
+Schema changes are numbered migrations in `db.py`. Only `sync` applies them. `report` opens
+the database read-only, and if the schema is behind it exits 1 with "Database needs upgrade —
+run `garmin-steps sync`". The 0.2.1 upgrade adds `source_sync`, seeded from `sync_log`, and
+keeps all existing data.
 
 ## Development
 
+Development happens in a separate clone under a different user from the deployment. The
+development user has no Garmin tokens and no access to the `openclaw` user's files, so
+anything that talks to Garmin (`login`, `sync`, recording fixtures) runs as `openclaw` in
+`/home/openclaw/apps/garmin-steps`.
+
 ```bash
+git clone https://github.com/bentwheel/garmin-steps.git && cd garmin-steps
 uv sync          # includes pytest
 uv run pytest
 ```
@@ -317,15 +363,25 @@ uv run pytest
 The tests use fixture DBs and a fake Garmin client that serves the JSON responses in
 [tests/fixtures/](tests/fixtures/), so they need no network access or credentials.
 
-To refresh those fixtures from your own account, run:
+### Recording fixtures
+
+As `openclaw`, in the deployed checkout:
 
 ```bash
 uv run python scripts/record_fixtures.py --date 2026-12-10   # a date with a recorded night
 ```
 
 It makes three read-only requests. The raw responses go to `tests/fixtures/raw/`, which is
-gitignored because it contains your health data. The scrubbed copies keep Garmin's key
-structure but replace every value: identifiers and text are redacted, numbers are zeroed,
-and the fields the parser reads are set to synthetic test values. The script also reports
-any field the parser expects that the live response doesn't contain. Re-run `uv run pytest`
-afterwards.
+gitignored because it contains your health data. The committed fixtures keep only Garmin's
+key structure: every value is replaced with a constant, and the fields the parser reads are
+then set to synthetic test values. The script checks each fixture before writing it and
+refuses if anything else is left. The output depends only on the response's structure, so
+`git diff tests/fixtures` after a recording shows exactly what Garmin changed, and is empty
+if nothing did. It also reports any field the parser expects that the live response doesn't contain.
+
+If there are no weigh-ins in the 30 days up to the date, the script updates
+`weight_snapshot_empty.json` and leaves `weight_snapshot.json` alone.
+
+To rebuild the fixtures from raw files you already have, without any requests, use
+`--from-raw` in place of `--date`. Re-run `uv run pytest` afterwards. Discard local fixture
+changes with `git restore tests/fixtures` before the next `git pull`.

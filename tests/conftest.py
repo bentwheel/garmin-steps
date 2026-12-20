@@ -36,7 +36,7 @@ def make_db(cfg):
 
     steps:      {date: steps} (or {date: (steps, moderate_min, vigorous_min)})
     activities: [(date, type, duration_s)]
-    syncs:      [(run_at_utc, ok)]
+    syncs:      [(run_at_utc, ok)]; ok=True counts as a success for every source
     """
 
     def _make(steps=None, activities=(), syncs=()):
@@ -57,6 +57,10 @@ def make_db(cfg):
                 )
         for run_at, ok in syncs:
             db.log_sync(conn, run_at, ok, "fixture")
+            if ok:
+                with conn:
+                    for source in db.SOURCES:
+                        db.record_source_success(conn, source, run_at)
         return conn
 
     return _make

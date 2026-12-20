@@ -8,7 +8,9 @@ from __future__ import annotations
 
 import argparse
 import json
+import sqlite3
 import sys
+from contextlib import closing
 from datetime import date, datetime, timezone
 from pathlib import Path
 
@@ -72,13 +74,17 @@ def cmd_report(cfg: Config, args: argparse.Namespace) -> int:
     from .report import compose_report, render_text
 
     try:
-        conn = db.connect_existing(cfg.db_path)  # applies pending migrations; never creates
+        with closing(db.connect_readonly(cfg.db_path)) as conn:
+            report = compose_report(conn, cfg, report_date=args.date, sections=args.section)
     except FileNotFoundError:
         _err(f"No database at {cfg.db_path} — run `garmin-steps sync` first.")
         return EXIT_ERROR
-    with conn:
-        report = compose_report(conn, cfg, report_date=args.date, sections=args.section)
-    conn.close()
+    except db.SchemaOutdated:
+        _err("Database needs upgrade — run `garmin-steps sync`")
+        return EXIT_ERROR
+    except sqlite3.Error as e:
+        _err(f"Cannot read {cfg.db_path}: {e}")
+        return EXIT_ERROR
     print(json.dumps(report, indent=2) if args.json else render_text(report))
     return 0
 

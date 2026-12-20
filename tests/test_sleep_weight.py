@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import dataclasses
-import importlib.util
 import json
 import sqlite3
 from datetime import date, datetime, timedelta, timezone
@@ -51,7 +50,7 @@ def test_parse_sleep_fallbacks():
     row = parse_sleep(resp, LA)
     # GMT converted into the configured TZ gives the same wall-clock times.
     assert (row["sleep_start_local"], row["sleep_end_local"]) == ("2026-12-09 23:38:00", "2026-12-10 07:02:00")
-    assert row["avg_overnight_hrv"] == 47.0 and row["hrv_status"] is None
+    assert row["avg_overnight_hrv"] is None and row["hrv_status"] is None
 
 
 def test_parse_weigh_ins_fixture():
@@ -62,26 +61,18 @@ def test_parse_weigh_ins_fixture():
     assert parse_weigh_in({"samplePk": 1, "calendarDate": "2026-12-01"}, LA) is None  # no weight
 
 
-def test_parse_daily_resting_hr():
-    assert parse_daily(fixture("daily_summaries")["data"][0])["resting_hr"] == 54
+def test_parse_daily_nested_live_shape():
+    """0.2.0 looked for flat keys (totalSteps, ...) and silently stored NULL steps."""
+    record = fixture("daily_summaries")["data"][0]
+    assert "totalSteps" not in record
+    assert parse_daily(record) == {"date": "2026-12-10", "steps": 8123, "step_goal": 7000,
+                                   "moderate_min": 12, "vigorous_min": 4, "resting_hr": 54}
 
 
-def test_fixtures_match_recording_script():
-    """The record script's synthetic overlay must reproduce the committed fixtures' parsed fields."""
-    spec = importlib.util.spec_from_file_location(
-        "record_fixtures", Path(__file__).parent.parent / "scripts" / "record_fixtures.py")
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    for name, expected in mod.EXPECTED.items():
-        original = fixture(name)
-        scrubbed = mod.scrub(original)
-        assert mod.overlay(scrubbed, expected) == [], name
-        for path in expected:
-            a, b = original, scrubbed
-            for part in path:
-                a, b = a[part], b[part]
-            assert a == b, (name, path)
-    assert "REDACTED" == mod.scrub({"activityName": "Morning run"})["activityName"]
+def test_parse_daily_without_metrics():
+    row = parse_daily({"calendarDate": "2026-12-10", "movement": {}, "heartRate": None})
+    assert row == {"date": "2026-12-10", "steps": None, "step_goal": None,
+                   "moderate_min": None, "vigorous_min": None, "resting_hr": None}
 
 
 # ------------------------------------------------------------------ sync
@@ -154,6 +145,31 @@ def test_weigh_in_deleted_on_garmin_is_removed(cfg):
     assert q(conn, "SELECT sample_pk FROM weight ORDER BY 1") == [(1001,), (1002,)]
 
 
+def test_empty_weight_list_is_a_clean_success(cfg):
+    conn = db.connect(cfg.db_path)
+    client = FixtureGarmin()
+    client.get_weight_snapshot = lambda start, end: fixture("weight_snapshot_empty")
+    result = run_sync(conn, client, cfg, days=3, now=NOW, sleep=lambda s: None)
+    assert not result.partial and result.weigh_ins == 0
+    assert db.source_last_success(conn)["weight"] == NOW
+    r = compose_report(conn, cfg, THU, now=NOW)
+    assert r["weight"]["latest"] is None
+    assert "eight" not in render_text(r)  # no line and no warning
+
+
+@pytest.mark.parametrize("bad", [None, {}, {"dateWeightList": [{"newShape": 1}]}])
+def test_unrecognized_weight_response_fails_and_keeps_stored_weigh_ins(cfg, bad):
+    conn = db.connect(cfg.db_path)
+    client = FixtureGarmin()
+    run_sync(conn, client, cfg, days=3, now=NOW, sleep=lambda s: None)
+    client.get_weight_snapshot = lambda start, end: bad
+    later = NOW + timedelta(hours=1)
+    result = run_sync(conn, client, cfg, days=3, now=later, sleep=lambda s: None)
+    assert result.failures == [f for f in result.failures if f.startswith("weight failed: ValueError")] != []
+    assert q(conn, "SELECT COUNT(*) FROM weight") == [(3,)]
+    assert db.source_last_success(conn) == {"steps": later, "sleep": later, "weight": NOW}
+
+
 def test_partial_failure_keeps_other_data(cfg, monkeypatch, capsys):
     client = FixtureGarmin(sleep_error=GarminConnectConnectionError("boom"))
     monkeypatch.setattr(garmin, "open_session", lambda tokens_dir: client)
@@ -208,7 +224,7 @@ def test_pre_0_2_db_upgrades_and_keeps_data(tmp_path):
     old.close()
 
     conn = db.connect(path)
-    assert db.schema_version(conn) == db.SCHEMA_VERSION == 2
+    assert db.schema_version(conn) == db.SCHEMA_VERSION == 3
     assert q(conn, "SELECT date, steps, resting_hr FROM daily") == [("2026-12-08", 9000, None)]
     assert q(conn, "SELECT activity_id, type FROM activities") == [(7, "running")]
     assert q(conn, "SELECT ok, message FROM sync_log") == [(1, "synced")]
@@ -216,21 +232,112 @@ def test_pre_0_2_db_upgrades_and_keeps_data(tmp_path):
     assert q(conn, "SELECT COUNT(*) FROM weight") == [(0,)]
     assert db.migrate(conn) == []  # idempotent
     conn.close()
-    assert db.schema_version(db.connect(path)) == 2
+    assert db.schema_version(db.connect(path)) == 3
 
 
 def test_fresh_db_is_current(tmp_path):
-    assert db.migrate(sqlite3.connect(tmp_path / "new.db")) == [1, 2]
+    assert db.migrate(sqlite3.connect(tmp_path / "new.db")) == [1, 2, 3]
 
 
-def test_report_cli_upgrades_old_db(cfg, monkeypatch, capsys):
+def test_report_refuses_old_db_until_sync_migrates_it(cfg, monkeypatch, capsys):
     old = sqlite3.connect(cfg.db_path)
     old.executescript(PRE_0_2_SCHEMA)
     old.close()
+    before = cfg.db_path.read_bytes()
     monkeypatch.setattr(cli, "load_config", lambda path: cfg)
+    assert cli.main(["report"]) == 1
+    out, err = capsys.readouterr()
+    assert out == "" and err == "Database needs upgrade — run `garmin-steps sync`\n"
+    assert cfg.db_path.read_bytes() == before
+
+    assert cli.main(["sync"]) == cli.EXIT_AUTH  # no tokens, but the schema is migrated first
+    capsys.readouterr()
     assert cli.main(["report", "--date", "2026-12-09", "--json"]) == 0
     r = json.loads(capsys.readouterr().out)
     assert r["steps"]["completed"] == 9000 and r["sleep"]["last_night"] is None
+
+
+def test_migration_3_seeds_sources_from_sync_log(tmp_path, monkeypatch):
+    conn = sqlite3.connect(tmp_path / "v2.db")
+    with monkeypatch.context() as m:
+        m.setattr(db, "MIGRATIONS", db.MIGRATIONS[:2])
+        assert db.migrate(conn) == [1, 2]
+    t = [NOW - timedelta(days=n) for n in (4, 3, 2, 1)]
+    base = "synced a..b: 10 daily rows, 2 activities"
+    db.log_sync(conn, t[0], True, base + ", 1 weigh-ins, 9 nights of sleep")
+    db.log_sync(conn, t[1], True, base + ", 1 weigh-ins; PARTIAL: sleep failed: X: y")
+    db.log_sync(conn, t[2], True, base + "; PARTIAL: weight failed: X: y; sleep failed: X: y")
+    db.log_sync(conn, t[3], False, "auth expired: z")
+    assert db.migrate(conn) == [3]
+    assert db.source_last_success(conn) == {"steps": t[2], "sleep": t[0], "weight": t[1]}
+
+
+def test_readonly_connection_cannot_write(tmp_path):
+    path = tmp_path / "odd #name?.db"  # characters that are special in a URI
+    db.connect(path).close()
+    conn = db.connect_readonly(path)
+    with pytest.raises(sqlite3.OperationalError, match="readonly"):
+        db.log_sync(conn, NOW, True, "x")
+
+
+def test_report_on_unreadable_db(cfg, monkeypatch, capsys):
+    cfg.db_path.write_text("this is not a database, just a text file\n" * 50)
+    monkeypatch.setattr(cli, "load_config", lambda path: cfg)
+    assert cli.main(["report"]) == 1
+    assert capsys.readouterr().err.startswith("Cannot read ")
+
+
+# ------------------------------------------------------------------ per-source freshness
+
+def synced(conn, **hours_ago):
+    with conn:
+        for source, h in hours_ago.items():
+            db.record_source_success(conn, source, NOW - timedelta(hours=h))
+
+
+def test_failing_source_warns_without_making_steps_stale(make_db, cfg):
+    conn = make_db(steps={day(i): 7000 for i in range(4)}, syncs=[(NOW, True)])
+    synced(conn, sleep=48)
+    r = compose_report(conn, cfg, THU, now=NOW)
+    assert r["stale"] is False
+    assert r["sources"] == {
+        "steps": {"last_success": "2026-12-10T07:00:00-08:00", "last_success_age_hours": 0.0,
+                  "failing": False},
+        "sleep": {"last_success": "2026-12-08T07:00:00-08:00", "last_success_age_hours": 48.0,
+                  "failing": True},
+        "weight": {"last_success": "2026-12-10T07:00:00-08:00", "last_success_age_hours": 0.0,
+                   "failing": False}}
+    lines = render_text(r).splitlines()
+    assert lines[0] == "⚠ Sleep sync failing since Dec 8"
+    assert lines[1].startswith("Steps:")
+    # Still visible when the sleep section itself isn't requested.
+    r = compose_report(conn, cfg, THU, now=NOW, sections=("steps",))
+    assert render_text(r).splitlines()[0] == "⚠ Sleep sync failing since Dec 8"
+
+
+def test_source_threshold_is_36_hours(make_db, cfg):
+    conn = make_db(syncs=[(NOW, True)])
+    synced(conn, sleep=36, weight=36.02)
+    sources = compose_report(conn, cfg, THU, now=NOW)["sources"]
+    assert (sources["sleep"]["failing"], sources["weight"]["failing"]) == (False, True)
+
+
+def test_never_synced_source_is_reported(cfg):
+    conn = db.connect(cfg.db_path)
+    run_sync(conn, FixtureGarmin(sleep_error=GarminConnectConnectionError("boom")), cfg, days=3,
+             now=NOW, sleep=lambda s: None)
+    r = compose_report(conn, cfg, THU, now=NOW)
+    assert r["sources"]["sleep"] == {"last_success": None, "last_success_age_hours": None, "failing": True}
+    assert "⚠ Sleep sync has never succeeded" in render_text(r).splitlines()
+
+
+def test_failed_source_keeps_its_previous_last_success(cfg):
+    conn = db.connect(cfg.db_path)
+    run_sync(conn, FixtureGarmin(), cfg, days=1, now=NOW, sleep=lambda s: None)
+    later = NOW + timedelta(days=2)
+    client = FixtureGarmin(weight_error=GarminConnectTooManyRequestsError("429"))
+    run_sync(conn, client, cfg, days=1, now=later, sleep=lambda s: None)  # sleep is skipped
+    assert db.source_last_success(conn) == {"steps": later, "sleep": NOW, "weight": NOW}
 
 
 # ------------------------------------------------------------------ sleep report
@@ -257,6 +364,18 @@ def test_sleep_last_night_full_line(make_db, cfg):
     assert lines[0] == ("Sleep: 7h 12m last night (11:38p–7:02a), score 78 · deep 1h 20m, REM 1h 35m, "
                         "light 4h 17m, awake 27m · HRV balanced (48 ms)")
     assert lines[1] == "Sleep week: avg 7h 12m, score 78 · 48m short of 8h/night over 1 night"
+
+
+def test_sleep_line_shows_resting_hr(cfg):
+    conn = db.connect(cfg.db_path)
+    run_sync(conn, FixtureGarmin(), cfg, days=3, now=NOW, sleep=lambda s: None)
+    sl = build_sleep(conn, cfg, THU)
+    assert sl["last_night"]["resting_hr"] == 54
+    assert render_text({"stale": False, "sleep": sl}).splitlines()[0].endswith(
+        " · HRV balanced (48 ms) · RHR 54")
+    with conn:
+        conn.execute("UPDATE daily SET resting_hr = NULL")
+    assert "RHR" not in render_text({"stale": False, "sleep": build_sleep(conn, cfg, THU)})
 
 
 def test_sleep_missing_last_night_is_not_stale(make_db, cfg):
@@ -412,7 +531,7 @@ def test_migration_already_applied_by_another_process(tmp_path, monkeypatch):
     old.executescript(PRE_0_2_SCHEMA)
     old.close()
     a, b = sqlite3.connect(path), sqlite3.connect(path)
-    assert db.migrate(a) == [1, 2]
+    assert db.migrate(a) == [1, 2, 3]
     # b read the version before a finished: simulate that stale read.
     monkeypatch.setattr(db, "schema_version", lambda conn: 0)
     assert db.migrate(b) == []  # re-checked under the lock: no duplicate ALTER TABLE

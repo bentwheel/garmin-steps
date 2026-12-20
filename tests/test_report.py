@@ -220,7 +220,7 @@ def test_text_is_three_or_four_lines(make_db, cfg):
 def test_json_schema_keys_are_stable(make_db, cfg):
     r = report_for(make_db(syncs=fresh_sync(MON)), cfg, MON)
     assert set(r) == {"schema_version", "report_date", "timezone", "generated_at", "stale",
-                      "stale_reasons", "last_sync", "last_sync_age_hours", "week", "steps",
+                      "stale_reasons", "last_sync", "last_sync_age_hours", "sources", "week", "steps",
                       "workouts", "last_week"}
     assert r["schema_version"] == 1
     assert set(r["steps"]) == {"target", "completed", "remaining", "needed_today", "goal_met",

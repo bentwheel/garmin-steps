@@ -66,29 +66,60 @@ MIGRATIONS: list[tuple[int, list[str]]] = [
         )""",
         "CREATE INDEX weight_date ON weight(date)",
     ]),
+    # 3: last successful sync per source (0.2.1), seeded from sync_log. Only runs that
+    # actually fetched sleep/weight mention "nights of sleep"/"weigh-ins".
+    (3, [
+        """CREATE TABLE source_sync (
+            source        TEXT PRIMARY KEY,  -- one of SOURCES
+            last_success  TEXT NOT NULL
+        )""",
+        """INSERT INTO source_sync
+            SELECT 'steps', t FROM (SELECT MAX(run_at) AS t FROM sync_log WHERE ok = 1)
+            WHERE t IS NOT NULL""",
+        """INSERT INTO source_sync
+            SELECT 'sleep', t FROM (SELECT MAX(run_at) AS t FROM sync_log
+            WHERE ok = 1 AND message LIKE '% nights of sleep%')
+            WHERE t IS NOT NULL""",
+        """INSERT INTO source_sync
+            SELECT 'weight', t FROM (SELECT MAX(run_at) AS t FROM sync_log
+            WHERE ok = 1 AND message LIKE '% weigh-ins%')
+            WHERE t IS NOT NULL""",
+    ]),
 ]
 SCHEMA_VERSION = MIGRATIONS[-1][0]
 
+# Independently synced data sources; "steps" covers daily stats and activities.
+SOURCES = ("steps", "sleep", "weight")
+
+
+class SchemaOutdated(Exception):
+    """The database predates this version; only `sync` may migrate it."""
+
 
 def schema_version(conn: sqlite3.Connection) -> int:
-    conn.execute(
-        "CREATE TABLE IF NOT EXISTS schema_migrations "
-        "(version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)"
-    )
-    conn.commit()
+    """The applied schema version (0 if migrations were never tracked). Never writes."""
+    if not conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'schema_migrations'"
+    ).fetchone():
+        return 0
     return conn.execute("SELECT COALESCE(MAX(version), 0) FROM schema_migrations").fetchone()[0]
 
 
 def migrate(conn: sqlite3.Connection) -> list[int]:
     """Apply pending migrations; returns the versions applied."""
     applied = []
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS schema_migrations "
+        "(version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)"
+    )
+    conn.commit()
     current = schema_version(conn)
     for version, statements in MIGRATIONS:
         if version <= current:
             continue
         try:
             # Take the write lock first, then re-check: another process (cron sync vs
-            # report) may have applied this migration while we waited.
+            # a manual one) may have applied this migration while we waited.
             conn.execute("BEGIN IMMEDIATE")
             if conn.execute("SELECT 1 FROM schema_migrations WHERE version = ?", (version,)).fetchone():
                 conn.rollback()
@@ -115,11 +146,20 @@ def connect(path: Path) -> sqlite3.Connection:
     return conn
 
 
-def connect_existing(path: Path) -> sqlite3.Connection:
-    """Open an existing database (migrating it if needed); never creates a file."""
+def connect_readonly(path: Path) -> sqlite3.Connection:
+    """Open an existing, up-to-date database read-only; never creates or migrates it."""
     if not path.exists():
         raise FileNotFoundError(path)
-    return connect(path)
+    # as_uri() percent-encodes characters like ? and # that would break the URI.
+    conn = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True, timeout=30)
+    try:
+        version = schema_version(conn)
+        if version < SCHEMA_VERSION:
+            raise SchemaOutdated(f"schema version {version} < {SCHEMA_VERSION}")
+    except Exception:
+        conn.close()
+        raise
+    return conn
 
 
 def utc_iso(dt: datetime) -> str:
@@ -230,6 +270,21 @@ def replace_weight(
         [start.isoformat(), end.isoformat(), *ids],
     )
     return cur.rowcount
+
+
+def record_source_success(conn: sqlite3.Connection, source: str, run_at: datetime) -> None:
+    """Note a successful fetch. Call inside the transaction that saves the source's rows."""
+    conn.execute(
+        "INSERT INTO source_sync (source, last_success) VALUES (?, ?) "
+        "ON CONFLICT(source) DO UPDATE SET last_success = excluded.last_success",
+        (source, utc_iso(run_at)),
+    )
+
+
+def source_last_success(conn: sqlite3.Connection) -> dict[str, datetime | None]:
+    """Last successful sync of every source; None = never."""
+    found = dict(conn.execute("SELECT source, last_success FROM source_sync"))
+    return {s: datetime.fromisoformat(found[s]) if s in found else None for s in SOURCES}
 
 
 def log_sync(conn: sqlite3.Connection, run_at: datetime, ok: bool, message: str) -> None:

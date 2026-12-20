@@ -18,8 +18,8 @@ NOW = la_morning(date(2026, 12, 9))  # Wed 07:00 PT; days=3 -> 12-07..12-09
 
 
 def summary(d, steps, goal=7000, mod=10, vig=5):
-    return {"calendarDate": d, "totalSteps": steps, "dailyStepGoal": goal,
-            "moderateIntensityMinutes": mod, "vigorousIntensityMinutes": vig,
+    return {"calendarDate": d, "movement": {"steps": {"value": steps, "goal": goal}},
+            "intensityMinutes": {"goal": 150, "moderate": mod, "vigorous": vig},
             "otherField": "ignored"}
 
 

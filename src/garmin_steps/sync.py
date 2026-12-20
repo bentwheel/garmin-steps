@@ -54,17 +54,24 @@ def _int_or_none(value: Any) -> int | None:
 
 
 def parse_daily(record: dict) -> dict | None:
-    """Map one get_daily_summaries / get_user_summary record to a `daily` row."""
+    """Map one get_daily_summaries record to a `daily` row.
+
+    The range endpoint nests its metrics (movement.steps.value), unlike the flat
+    single-day user summary (totalSteps).
+    """
     day = record.get("calendarDate")
     if not day:
         return None
+    steps = (record.get("movement") or {}).get("steps") or {}
+    intensity = record.get("intensityMinutes") or {}
+    heart_rate = record.get("heartRate") or {}
     return {
         "date": str(day)[:10],
-        "steps": _int_or_none(record.get("totalSteps")),
-        "step_goal": _int_or_none(record.get("dailyStepGoal")),
-        "moderate_min": _int_or_none(record.get("moderateIntensityMinutes")),
-        "vigorous_min": _int_or_none(record.get("vigorousIntensityMinutes")),
-        "resting_hr": _int_or_none(record.get("restingHeartRate")),
+        "steps": _int_or_none(steps.get("value")),
+        "step_goal": _int_or_none(steps.get("goal")),
+        "moderate_min": _int_or_none(intensity.get("moderate")),
+        "vigorous_min": _int_or_none(intensity.get("vigorous")),
+        "resting_hr": _int_or_none(heart_rate.get("restingValue")),
     }
 
 
@@ -92,7 +99,6 @@ def parse_sleep(resp: Any, tz) -> dict | None:
     if not day or dto.get("sleepTimeSeconds") is None:
         return None  # Garmin returns an all-null DTO for nights without data
     score = ((dto.get("sleepScores") or {}).get("overall") or {}).get("value")
-    hrv = resp.get("avgOvernightHrv")
     return {
         "date": str(day)[:10],
         "sleep_start_local": _local_from_ms(
@@ -105,7 +111,7 @@ def parse_sleep(resp: Any, tz) -> dict | None:
         "rem_s": _int_or_none(dto.get("remSleepSeconds")),
         "awake_s": _int_or_none(dto.get("awakeSleepSeconds")),
         "sleep_score": _int_or_none(score),
-        "avg_overnight_hrv": hrv if hrv is not None else dto.get("avgSleepHRV"),
+        "avg_overnight_hrv": resp.get("avgOvernightHrv"),  # top level, not in the DTO
         "hrv_status": resp.get("hrvStatus"),
     }
 
@@ -181,10 +187,15 @@ def fetch_weight(client: Any, start: date, end: date, tz, sleep: Callable[[float
         resp = call_with_backoff(
             client.get_weight_snapshot, chunk_start.isoformat(), chunk_end.isoformat(), sleep=sleep
         )
-        for record in (resp or {}).get("dateWeightList") or []:
-            row = parse_weigh_in(record, tz) if isinstance(record, dict) else None
-            if row:
-                rows[row["sample_pk"]] = row
+        # No weigh-ins is an empty list. Anything unrecognizable must fail the source:
+        # treating it as "none" would delete the stored weigh-ins in this window.
+        if not isinstance(resp, dict) or "dateWeightList" not in resp:
+            raise ValueError("unexpected weight response (no dateWeightList)")
+        records = resp["dateWeightList"] or []
+        parsed = [row for r in records if isinstance(r, dict) and (row := parse_weigh_in(r, tz))]
+        if records and not parsed:
+            raise ValueError("unexpected weight response (no readable weigh-ins)")
+        rows.update((row["sample_pk"], row) for row in parsed)
         chunk_start = chunk_end + timedelta(days=1)
     return list(rows.values())
 
@@ -225,6 +236,7 @@ def run_sync(
     with conn:
         db.upsert_daily(conn, daily_rows, now)
         removed = db.replace_activities(conn, start, end, activity_rows, now)
+        db.record_source_success(conn, "steps", now)
     result = SyncResult(start, end, len(daily_rows), len(activity_rows), removed)
 
     rate_limited = False
@@ -237,11 +249,13 @@ def run_sync(
                 weight_rows = fetch_weight(client, start, end, cfg.tz, sleep)
                 with conn:
                     db.replace_weight(conn, start, end, weight_rows, now)
+                    db.record_source_success(conn, "weight", now)
                 result.weigh_ins = len(weight_rows)
             else:
                 sleep_rows = fetch_sleep(client, start, end, cfg.tz, sleep)
                 with conn:
                     db.upsert_sleep(conn, sleep_rows, now)
+                    db.record_source_success(conn, "sleep", now)
                 result.sleep_nights = len(sleep_rows)
         except RateLimited as e:
             rate_limited = True
