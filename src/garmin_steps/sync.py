@@ -53,6 +53,11 @@ def _int_or_none(value: Any) -> int | None:
     return None if value is None else int(value)
 
 
+def _utc_iso(gmt: str | None) -> str | None:
+    """Garmin's "...Gmt" strings ("2026-12-10T15:00:00.0") are UTC without saying so."""
+    return None if not gmt else db.utc_iso(datetime.fromisoformat(gmt).replace(tzinfo=timezone.utc))
+
+
 def parse_daily(record: dict) -> dict | None:
     """Map one get_daily_summaries record to a `daily` row.
 
@@ -72,6 +77,7 @@ def parse_daily(record: dict) -> dict | None:
         "moderate_min": _int_or_none(intensity.get("moderate")),
         "vigorous_min": _int_or_none(intensity.get("vigorous")),
         "resting_hr": _int_or_none(heart_rate.get("restingValue")),
+        "data_through": _utc_iso((record.get("wellnessChronology") or {}).get("endTimestampGmt")),
     }
 
 
@@ -147,6 +153,7 @@ def parse_activity(record: dict) -> dict | None:
         "duration_s": record.get("duration"),
         "distance_m": record.get("distance"),
         "calories": record.get("calories"),
+        "avg_cadence": record.get("averageRunningCadenceInStepsPerMinute"),  # walks use it too
     }
 
 

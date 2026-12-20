@@ -51,7 +51,8 @@ def make_db(cfg):
             db.upsert_daily(conn, rows, fetched)
             for i, (d, type_key, dur) in enumerate(activities):
                 conn.execute(
-                    "INSERT INTO activities VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    "INSERT INTO activities (activity_id, date, type, name, start_local, "
+                    "duration_s, distance_m, calories, fetched_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (1000 + i, d.isoformat(), type_key, f"act {i}", f"{d} 07:00:00",
                      dur, 0, 0, fetched.isoformat()),
                 )

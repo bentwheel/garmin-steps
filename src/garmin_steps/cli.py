@@ -70,22 +70,45 @@ def cmd_sync(cfg: Config, args: argparse.Namespace) -> int:
     return 0
 
 
+def _with_db(cfg: Config, use, writable: bool = False):
+    """Return use(conn) on the existing database, or None after printing why it can't be used."""
+    try:
+        with closing(db.connect_existing(cfg.db_path, writable=writable)) as conn:
+            return use(conn)
+    except FileNotFoundError:
+        _err(f"No database at {cfg.db_path} — run `garmin-steps sync` first.")
+    except db.SchemaOutdated:
+        _err("Database needs upgrade — run `garmin-steps sync`")
+    except sqlite3.Error as e:
+        _err(f"Cannot use {cfg.db_path}: {e}")
+    return None
+
+
 def cmd_report(cfg: Config, args: argparse.Namespace) -> int:
     from .report import compose_report, render_text
 
-    try:
-        with closing(db.connect_readonly(cfg.db_path)) as conn:
-            report = compose_report(conn, cfg, report_date=args.date, sections=args.section)
-    except FileNotFoundError:
-        _err(f"No database at {cfg.db_path} — run `garmin-steps sync` first.")
-        return EXIT_ERROR
-    except db.SchemaOutdated:
-        _err("Database needs upgrade — run `garmin-steps sync`")
-        return EXIT_ERROR
-    except sqlite3.Error as e:
-        _err(f"Cannot read {cfg.db_path}: {e}")
+    report = _with_db(cfg, lambda conn: compose_report(
+        conn, cfg, report_date=args.date, sections=args.section))
+    if report is None:
         return EXIT_ERROR
     print(json.dumps(report, indent=2) if args.json else render_text(report))
+    return 0
+
+
+def cmd_nudge(cfg: Config, args: argparse.Namespace) -> int:
+    from .nudge import run_nudge
+
+    now = args.now
+    if now and now.tzinfo is None:
+        now = now.replace(tzinfo=cfg.tz)
+    result = _with_db(cfg, lambda conn: run_nudge(conn, cfg, now=now, dry_run=args.dry_run),
+                      writable=not args.dry_run)
+    if result is None:
+        return EXIT_ERROR
+    if args.json:
+        print(json.dumps(result, indent=2))
+    elif result["send"]:
+        print(result["message"])
     return 0
 
 
@@ -94,6 +117,13 @@ def _date(value: str) -> date:
         return date.fromisoformat(value)
     except ValueError:
         raise argparse.ArgumentTypeError(f"expected YYYY-MM-DD, got {value!r}") from None
+
+
+def _datetime(value: str) -> datetime:
+    try:
+        return datetime.fromisoformat(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"expected an ISO date and time, got {value!r}") from None
 
 
 def _sections(value: str) -> tuple[str, ...]:
@@ -133,6 +163,14 @@ def build_parser() -> argparse.ArgumentParser:
     report.add_argument("--section", type=_sections, default=("steps", "workouts", "sleep", "weight"),
                         help="comma-separated: steps,workouts,sleep,weight (default: all)")
     report.set_defaults(func=cmd_report)
+
+    nudge = sub.add_parser("nudge", help="print an alert if the weekly step floor is at risk, else nothing "
+                                         "(offline; run `sync --days 1` first)")
+    nudge.add_argument("--now", type=_datetime, help="evaluate at this ISO time (default: now; "
+                                                     "configured TZ unless it has an offset)")
+    nudge.add_argument("--json", action="store_true", help="always print the full evaluation (see README)")
+    nudge.add_argument("--dry-run", action="store_true", help="don't record the alert as sent")
+    nudge.set_defaults(func=cmd_nudge)
     return p
 
 

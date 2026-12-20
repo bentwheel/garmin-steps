@@ -66,13 +66,15 @@ def test_parse_daily_nested_live_shape():
     record = fixture("daily_summaries")["data"][0]
     assert "totalSteps" not in record
     assert parse_daily(record) == {"date": "2026-12-10", "steps": 8123, "step_goal": 7000,
-                                   "moderate_min": 12, "vigorous_min": 4, "resting_hr": 54}
+                                   "moderate_min": 12, "vigorous_min": 4, "resting_hr": 54,
+                                   "data_through": "2026-12-10T15:00:00+00:00"}
 
 
 def test_parse_daily_without_metrics():
     row = parse_daily({"calendarDate": "2026-12-10", "movement": {}, "heartRate": None})
     assert row == {"date": "2026-12-10", "steps": None, "step_goal": None,
-                   "moderate_min": None, "vigorous_min": None, "resting_hr": None}
+                   "moderate_min": None, "vigorous_min": None, "resting_hr": None,
+                   "data_through": None}
 
 
 # ------------------------------------------------------------------ sync
@@ -224,7 +226,7 @@ def test_pre_0_2_db_upgrades_and_keeps_data(tmp_path):
     old.close()
 
     conn = db.connect(path)
-    assert db.schema_version(conn) == db.SCHEMA_VERSION == 3
+    assert db.schema_version(conn) == db.SCHEMA_VERSION == 4
     assert q(conn, "SELECT date, steps, resting_hr FROM daily") == [("2026-12-08", 9000, None)]
     assert q(conn, "SELECT activity_id, type FROM activities") == [(7, "running")]
     assert q(conn, "SELECT ok, message FROM sync_log") == [(1, "synced")]
@@ -232,11 +234,11 @@ def test_pre_0_2_db_upgrades_and_keeps_data(tmp_path):
     assert q(conn, "SELECT COUNT(*) FROM weight") == [(0,)]
     assert db.migrate(conn) == []  # idempotent
     conn.close()
-    assert db.schema_version(db.connect(path)) == 3
+    assert db.schema_version(db.connect(path)) == 4
 
 
 def test_fresh_db_is_current(tmp_path):
-    assert db.migrate(sqlite3.connect(tmp_path / "new.db")) == [1, 2, 3]
+    assert db.migrate(sqlite3.connect(tmp_path / "new.db")) == [1, 2, 3, 4]
 
 
 def test_report_refuses_old_db_until_sync_migrates_it(cfg, monkeypatch, capsys):
@@ -268,14 +270,14 @@ def test_migration_3_seeds_sources_from_sync_log(tmp_path, monkeypatch):
     db.log_sync(conn, t[1], True, base + ", 1 weigh-ins; PARTIAL: sleep failed: X: y")
     db.log_sync(conn, t[2], True, base + "; PARTIAL: weight failed: X: y; sleep failed: X: y")
     db.log_sync(conn, t[3], False, "auth expired: z")
-    assert db.migrate(conn) == [3]
+    assert db.migrate(conn) == [3, 4]
     assert db.source_last_success(conn) == {"steps": t[2], "sleep": t[0], "weight": t[1]}
 
 
 def test_readonly_connection_cannot_write(tmp_path):
     path = tmp_path / "odd #name?.db"  # characters that are special in a URI
     db.connect(path).close()
-    conn = db.connect_readonly(path)
+    conn = db.connect_existing(path)
     with pytest.raises(sqlite3.OperationalError, match="readonly"):
         db.log_sync(conn, NOW, True, "x")
 
@@ -284,7 +286,7 @@ def test_report_on_unreadable_db(cfg, monkeypatch, capsys):
     cfg.db_path.write_text("this is not a database, just a text file\n" * 50)
     monkeypatch.setattr(cli, "load_config", lambda path: cfg)
     assert cli.main(["report"]) == 1
-    assert capsys.readouterr().err.startswith("Cannot read ")
+    assert capsys.readouterr().err.startswith("Cannot use ")
 
 
 # ------------------------------------------------------------------ per-source freshness
@@ -531,7 +533,7 @@ def test_migration_already_applied_by_another_process(tmp_path, monkeypatch):
     old.executescript(PRE_0_2_SCHEMA)
     old.close()
     a, b = sqlite3.connect(path), sqlite3.connect(path)
-    assert db.migrate(a) == [1, 2, 3]
+    assert db.migrate(a) == [1, 2, 3, 4]
     # b read the version before a finished: simulate that stale read.
     monkeypatch.setattr(db, "schema_version", lambda conn: 0)
     assert db.migrate(b) == []  # re-checked under the lock: no duplicate ALTER TABLE

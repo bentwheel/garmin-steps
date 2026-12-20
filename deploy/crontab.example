@@ -8,3 +8,7 @@
 # Sync at 05:30 PT, plus a midday refresh at 12:30 PT so "today so far" is useful.
 30 8  * * * $HOME/.local/bin/garmin-steps sync >> $HOME/.local/state/garmin-steps/sync.log 2>&1 # garmin-steps
 30 15 * * * $HOME/.local/bin/garmin-steps sync >> $HOME/.local/state/garmin-steps/sync.log 2>&1 # garmin-steps
+
+# Step-floor nudges: hourly 11:00-20:00 PT (14:00-23:00 ET). Replace the send command with
+# whatever delivers a message from stdin; it only runs when there is something to say.
+0 14-23 * * * $HOME/apps/garmin-steps/deploy/nudge-cron.sh /path/to/send-command 2>> $HOME/.local/state/garmin-steps/nudge.log # garmin-steps-nudge

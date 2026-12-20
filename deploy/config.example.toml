@@ -4,9 +4,12 @@
 
 db_path       = "~/.local/share/garmin-steps/garmin-steps.db"
 tokens_dir    = "~/.config/garmin-steps/tokens"
-weekly_target = 50000
+weekly_floor  = 50000                   # `nudge` alerts when this is at risk (was weekly_target)
+weekly_goal   = 80000                   # stretch target, shown in the report
 week_start    = "monday"                # any weekday name
 tz            = "America/Los_Angeles"   # all "today"/week logic uses this, never server time
 stale_hours   = 18                      # report is stale if last good sync is older than this
 sleep_target_hours = 8                  # nightly target used for "sleep debt"
 weight_unit   = "lb"                    # "lb" or "kg"; display only (stored in grams)
+active_window = "08:00-21:30"           # `nudge` only alerts between these times (in tz)
+max_reasonable_daily = 15000            # the most steps a day `nudge` considers realistic

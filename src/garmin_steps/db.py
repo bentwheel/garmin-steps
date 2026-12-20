@@ -85,6 +85,18 @@ MIGRATIONS: list[tuple[int, list[str]]] = [
             WHERE ok = 1 AND message LIKE '% weigh-ins%')
             WHERE t IS NOT NULL""",
     ]),
+    # 4: step-goal nudges (0.3.0).
+    (4, [
+        "ALTER TABLE daily ADD COLUMN data_through TEXT",  # UTC: end of the watch data Garmin has
+        "ALTER TABLE activities ADD COLUMN avg_cadence REAL",  # steps/min
+        """CREATE TABLE nudge_log (
+            sent_at       TEXT NOT NULL,
+            date          TEXT NOT NULL,  -- local day the message was about
+            level         TEXT NOT NULL,  -- NUDGE, PUSH, OUT_OF_REACH or STALE
+            message       TEXT NOT NULL
+        )""",
+        "CREATE INDEX nudge_log_date ON nudge_log(date)",
+    ]),
 ]
 SCHEMA_VERSION = MIGRATIONS[-1][0]
 
@@ -146,12 +158,13 @@ def connect(path: Path) -> sqlite3.Connection:
     return conn
 
 
-def connect_readonly(path: Path) -> sqlite3.Connection:
-    """Open an existing, up-to-date database read-only; never creates or migrates it."""
+def connect_existing(path: Path, writable: bool = False) -> sqlite3.Connection:
+    """Open an existing, up-to-date database (read-only by default); never creates or migrates it."""
     if not path.exists():
         raise FileNotFoundError(path)
     # as_uri() percent-encodes characters like ? and # that would break the URI.
-    conn = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True, timeout=30)
+    mode = "rw" if writable else "ro"
+    conn = sqlite3.connect(f"{path.resolve().as_uri()}?mode={mode}", uri=True, timeout=30)
     try:
         version = schema_version(conn)
         if version < SCHEMA_VERSION:
@@ -169,17 +182,20 @@ def utc_iso(dt: datetime) -> str:
 def upsert_daily(conn: sqlite3.Connection, rows: list[dict], fetched_at: datetime) -> None:
     conn.executemany(
         """
-        INSERT INTO daily (date, steps, step_goal, moderate_min, vigorous_min, resting_hr, fetched_at)
-        VALUES (:date, :steps, :step_goal, :moderate_min, :vigorous_min, :resting_hr, :fetched_at)
+        INSERT INTO daily (date, steps, step_goal, moderate_min, vigorous_min, resting_hr,
+                           data_through, fetched_at)
+        VALUES (:date, :steps, :step_goal, :moderate_min, :vigorous_min, :resting_hr,
+                :data_through, :fetched_at)
         ON CONFLICT(date) DO UPDATE SET
             steps = excluded.steps,
             step_goal = excluded.step_goal,
             moderate_min = excluded.moderate_min,
             vigorous_min = excluded.vigorous_min,
             resting_hr = excluded.resting_hr,
+            data_through = excluded.data_through,
             fetched_at = excluded.fetched_at
         """,
-        [{"resting_hr": None, **r, "fetched_at": utc_iso(fetched_at)} for r in rows],
+        [{"resting_hr": None, "data_through": None, **r, "fetched_at": utc_iso(fetched_at)} for r in rows],
     )
 
 
@@ -193,9 +209,11 @@ def replace_activities(
     conn.executemany(
         """
         INSERT INTO activities
-            (activity_id, date, type, name, start_local, duration_s, distance_m, calories, fetched_at)
+            (activity_id, date, type, name, start_local, duration_s, distance_m, calories,
+             avg_cadence, fetched_at)
         VALUES
-            (:activity_id, :date, :type, :name, :start_local, :duration_s, :distance_m, :calories, :fetched_at)
+            (:activity_id, :date, :type, :name, :start_local, :duration_s, :distance_m, :calories,
+             :avg_cadence, :fetched_at)
         ON CONFLICT(activity_id) DO UPDATE SET
             date = excluded.date,
             type = excluded.type,
@@ -204,6 +222,7 @@ def replace_activities(
             duration_s = excluded.duration_s,
             distance_m = excluded.distance_m,
             calories = excluded.calories,
+            avg_cadence = excluded.avg_cadence,
             fetched_at = excluded.fetched_at
         """,
         [{**r, "fetched_at": utc_iso(fetched_at)} for r in rows],
@@ -285,6 +304,13 @@ def source_last_success(conn: sqlite3.Connection) -> dict[str, datetime | None]:
     """Last successful sync of every source; None = never."""
     found = dict(conn.execute("SELECT source, last_success FROM source_sync"))
     return {s: datetime.fromisoformat(found[s]) if s in found else None for s in SOURCES}
+
+
+def log_nudge(conn: sqlite3.Connection, sent_at: datetime, day: date, level: str, message: str) -> None:
+    conn.execute(
+        "INSERT INTO nudge_log (sent_at, date, level, message) VALUES (?, ?, ?, ?)",
+        (utc_iso(sent_at), day.isoformat(), level, message),
+    )
 
 
 def log_sync(conn: sqlite3.Connection, run_at: datetime, ok: bool, message: str) -> None:

@@ -6,8 +6,8 @@ The text output is final and human-readable, so the agent can paste it as-is.
 
 ```
 $ garmin-steps report
-Steps: 21,480 / 50,000 this week (Mon–Wed) — 51 ahead of pace
-Today: 7,130 needed to stay on track (4 days left) · 1,240 so far
+Steps: 21,480 this week (Mon–Wed) — floor 50k: on pace · goal 80k: 12,806 behind
+Today: 7,130 for the floor · 14,630 for the goal (4 days left) · 1,240 so far
 Workouts: 3h 25m across 4 activities (2 run, 1 hike, 1 strength) · 95 intensity min · last week 4h 10m, 61,020 steps
 Sleep: 7h 12m last night (11:38p–7:02a), score 78 · deep 1h 20m, REM 1h 35m, light 4h 17m, awake 27m · HRV balanced (48 ms) · RHR 52
 Sleep week: avg 7h 1m, score 76 (last wk 7h 25m, score 80) · 2h 57m short of 8h/night over 3 nights
@@ -32,6 +32,7 @@ hasn't synced successfully in more than 36 hours, the report says so on its own 
 - `garmin-steps login`: interactive login (email, password, MFA). Saves only OAuth tokens, never the password.
 - `garmin-steps sync [--days N]`: upserts the last N days (default 10) of daily stats, activities, sleep and weigh-ins. It's idempotent, because Garmin revises recent days.
 - `garmin-steps report [--json] [--date YYYY-MM-DD] [--section steps,workouts,sleep,weight]`: runs fully offline and opens the DB read-only. The default is all sections.
+- `garmin-steps nudge [--now ISO] [--json] [--dry-run]`: prints a one-line alert when the weekly step floor is at risk, and nothing otherwise. See [Nudges](#nudges).
 
 Uses [python-garminconnect](https://github.com/cyberjunky/python-garminconnect) 0.3.x (the
 post-March-2026 auth flow; it does not use `garth`). That library needs Python ≥ 3.12, so
@@ -144,12 +145,18 @@ Settings are read from `~/.config/garmin-steps/config.toml`, or from the file na
 | --- | --- | --- |
 | `db_path` | `GARMIN_STEPS_DB_PATH` | `~/.local/share/garmin-steps/garmin-steps.db` |
 | `tokens_dir` | `GARMIN_STEPS_TOKENS_DIR` | `~/.config/garmin-steps/tokens` |
-| `weekly_target` | `GARMIN_STEPS_WEEKLY_TARGET` | `50000` |
+| `weekly_floor` | `GARMIN_STEPS_WEEKLY_FLOOR` | `50000`. `nudge` alerts when this is at risk. |
+| `weekly_goal` | `GARMIN_STEPS_WEEKLY_GOAL` | `80000`, or the floor if that's higher. Stretch target, shown in the report. |
 | `week_start` | `GARMIN_STEPS_WEEK_START` | `monday` |
 | `tz` | `GARMIN_STEPS_TZ` | `America/Los_Angeles` |
 | `stale_hours` | `GARMIN_STEPS_STALE_HOURS` | `18` |
 | `sleep_target_hours` | `GARMIN_STEPS_SLEEP_TARGET_HOURS` | `8` |
 | `weight_unit` | `GARMIN_STEPS_WEIGHT_UNIT` | `lb` (or `kg`). This affects display only, because weights are stored in grams. |
+| `active_window` | `GARMIN_STEPS_ACTIVE_WINDOW` | `08:00-21:30`, in `tz`. `nudge` is silent outside it. |
+| `max_reasonable_daily` | `GARMIN_STEPS_MAX_REASONABLE_DAILY` | `15000`. The most steps a day `nudge` considers realistic. |
+
+The old `weekly_target` key and its env var still work as `weekly_floor`. If both names are
+set in the same place, `weekly_floor` wins.
 
 ## Report logic
 
@@ -158,8 +165,9 @@ For report date **D**, which defaults to today in `tz`:
 - **week**: the 7 days starting at the most recent `week_start` on or before D.
 - **completed**: the sum of steps over the week days strictly before D. A missing day counts as 0 and is listed in `missing_dates`.
 - **days_left**: the days remaining in the week, including D.
-- **needed_today**: `ceil(max(0, target − completed) / days_left)`. This is 0 once the goal is met.
-- **pace**: `expected_by_now = target × days_elapsed / 7`, and `pace_delta = completed − expected_by_now`.
+- **target**: the weekly floor, and separately the weekly goal. The formulas below apply to each.
+- **needed_today**: `ceil(max(0, target − completed) / days_left)`. This is 0 once the target is met. The text rounds it up to the next 10.
+- **pace**: `expected_by_now = target × days_elapsed / 7`, and `pace_delta = completed − expected_by_now`. The text says "on pace" when the delta is zero or more.
 - **today_so_far**: D's steps, if synced. This is informational only and isn't part of `completed`.
 - **workouts**: activities dated from the week start through D. The total is the sum of `duration`. `count` and a per-type breakdown are also reported.
 - **intensity minutes**: from the week start through D. `total = moderate + 2 × vigorous`, Garmin-style, and the raw values are also given.
@@ -196,11 +204,91 @@ Weigh-ins are sparse, so the report never interpolates between them.
 - **lapsed**: when there's been no weigh-in for 14 or more days, the text shows one short line
   ("no weigh-in in N days") instead of trend numbers.
 
+## Nudges
+
+`garmin-steps nudge` checks whether today's steps keep the weekly floor within reach. It reads
+only the database, so run `garmin-steps sync --days 1` first. When there's nothing to say it
+prints nothing and exits 0.
+
+```
+👟 5,150 more steps today keeps the 50k floor on track. That's ~50 min of walking.
+```
+
+### Levels
+
+The first match wins. *Elapsed* is the fraction of the active window that has passed, and
+*needed* is today's share of the floor (`needed_today` above).
+
+| level | when | message |
+| --- | --- | --- |
+| `OK` | The floor is already secured, or `today ≥ needed × elapsed × 0.8` | none |
+| `OUT_OF_REACH` | `max_reasonable_daily` on every remaining day, today included, would still miss the floor | the best achievable total |
+| `PUSH` | Today is projected to end at `today / elapsed`, and each day after it would then need more than `max_reasonable_daily`. On the last day of the week: the floor would be missed. | firmer |
+| `NUDGE` | Otherwise behind pace | friendly |
+
+Each alert gives the steps still needed today and the walking time, using your median cadence
+over all synced walks (105 steps/min if there are none). For `OUT_OF_REACH`, the steps are
+those left to reach `max_reasonable_daily`. The wording rotates daily. If an earlier day this
+week has no step data it counts as 0, and the message says which day.
+
+If an alert is due but the watch data is more than 3 hours old, the output is a `STALE` notice
+instead: "Your watch hasn't synced since 11:45, so I can't check today's steps." Old data that
+already says `OK` stays silent, because steps only go up.
+
+### Suppression
+
+- Nothing is sent outside `active_window`. Both ends are inclusive.
+- Each level is sent at most once a day, and only a higher level can follow
+  (`NUDGE` → `PUSH` → `OUT_OF_REACH`). After `OUT_OF_REACH`, the day is quiet.
+- At most 3 messages are sent per day, counting the `STALE` notice.
+
+Printing an alert records it in `nudge_log` as sent. `--dry-run` doesn't record. `--json`
+does, and always prints the full evaluation:
+
+```jsonc
+{
+  "schema_version": 1,
+  "evaluated_at": "2026-12-07T14:45:00-08:00", "date": "2026-12-07",
+  "level": "NUDGE",                     // OK | NUDGE | PUSH | OUT_OF_REACH | STALE
+  "message": "👟 5,150 more …",          // null when OK; still present when suppressed
+  "send": true,                         // whether the plain command prints the message
+  "suppressed": false, "suppressed_reason": null,
+  "sent_today": [],                     // levels sent earlier today
+  "numbers": {
+    "weekly_floor": 50000, "completed": 0, "missing_dates": [], "days_left": 7,
+    "today_so_far": 2000, "floor_needed_today": 7143, "floor_secured": false,
+    "window_elapsed": 0.5, "pace_threshold": 2858, "projected_today": 4000,
+    "max_reasonable_daily": 15000, "best_achievable_total": 105000,
+    "steps_to_go_today": 5143, "walking_minutes": 49,
+    "cadence_spm": 105, "cadence_walks": 0,   // walks behind the median; 0 = default cadence
+    "data_as_of": "2026-12-07T14:45:00-08:00", "data_age_hours": 0.0
+  }
+}
+```
+
+To try it at another time of day without side effects:
+`garmin-steps nudge --dry-run --json --now 2026-12-07T18:00`. Without an offset, the time is
+in `tz`. Only the clock changes: the steps are still whatever is in the database now.
+
+### Scheduling nudges
+
+[deploy/nudge-cron.sh](deploy/nudge-cron.sh) syncs today, runs `nudge`, and pipes the message
+to a command you choose, which only runs when there is a message. For example, hourly from
+11:00 to 20:00 PT on a server in Eastern time:
+
+```cron
+0 14-23 * * * $HOME/apps/garmin-steps/deploy/nudge-cron.sh /path/to/send-command 2>> $HOME/.local/state/garmin-steps/nudge.log # garmin-steps-nudge
+```
+
+Starting late in the morning avoids alerts about steps you haven't had a chance to take. Each
+run makes about four requests to Garmin. `deploy/install-cron.sh` leaves this line alone.
+
 ## JSON schema (`report --json`, `schema_version` 1)
 
 Field names and meanings stay stable within a `schema_version`. Fields may be added, but
 changing or removing one bumps the version. 0.2.0 added `sleep`, `weight` and `sections`,
-and 0.2.1 added `sources` and `sleep.last_night.resting_hr`, without changing any existing field.
+0.2.1 added `sources` and `sleep.last_night.resting_hr`, and 0.3.0 added `steps.floor` and
+`steps.goal`, without changing any existing field.
 
 `--section` keeps the top-level metadata (everything up to `week`) and only the chosen
 sections. `last_week` is included whenever `steps` or `workouts` is.
@@ -229,15 +317,19 @@ sections. `last_week` is included whenever `steps` or `workouts` is.
     "days_left": 4                      // including D
   },
   "steps": {
-    "target": 50000,
+    "target": 50000,                    // the weekly floor, like every flat field down to pace_status
     "completed": 21480,                 // week days before D
     "remaining": 28520,                 // max(0, target - completed)
     "needed_today": 7130,
-    "goal_met": false,
+    "goal_met": false,                  // the floor, despite the name
     "expected_by_now": 21429,           // rounded
     "pace_delta": 51,                   // + ahead, - behind
     "pace_status": "ahead",             // "ahead" | "behind" | "on_pace"
     "today_so_far": 1240,               // D's steps, or null if not synced
+    "floor": {"target": 50000, "remaining": 28520, "needed_today": 7130, "met": false,
+              "expected_by_now": 21429, "pace_delta": 51, "pace_status": "ahead"},
+    "goal":  {"target": 80000, "remaining": 58520, "needed_today": 14630, "met": false,
+              "expected_by_now": 34286, "pace_delta": -12806, "pace_status": "behind"},
     "missing_dates": [],                // days before D with no step data
     "daily": [                          // week start .. D; steps null = no data
       {"date": "2026-12-07", "steps": 7000, "step_goal": 7000}
@@ -302,7 +394,7 @@ sections. `last_week` is included whenever `steps` or `workouts` is.
 | code | meaning |
 | --- | --- |
 | 0 | success (a stale report still exits 0; check `stale`). A partial sync also exits 0: steps were saved, but sleep and/or weight failed. It prints a warning to stderr and logs `PARTIAL: …` in `sync_log`. |
-| 1 | error (network failure, or for `report`: no database yet, or one that needs `garmin-steps sync` to upgrade it) |
+| 1 | error (network failure, or for `report` and `nudge`: no database yet, or one that needs `garmin-steps sync` to upgrade it) |
 | 2 | usage or config error |
 | 3 | Garmin auth expired. Run `garmin-steps login` |
 | 4 | Garmin rate limit (429) persisted after backoff |
@@ -329,12 +421,13 @@ only.
 
 The SQLite tables are:
 
-- `daily(date PK, steps, step_goal, moderate_min, vigorous_min, resting_hr, fetched_at)`
-- `activities(activity_id PK, date, type, name, start_local, duration_s, distance_m, calories, fetched_at)`
+- `daily(date PK, steps, step_goal, moderate_min, vigorous_min, resting_hr, data_through, fetched_at)`. `data_through` is how far into the day Garmin has watch data.
+- `activities(activity_id PK, date, type, name, start_local, duration_s, distance_m, calories, avg_cadence, fetched_at)`
 - `sleep(date PK, sleep_start_local, sleep_end_local, total_s, deep_s, light_s, rem_s, awake_s, sleep_score, avg_overnight_hrv, hrv_status, fetched_at)`
 - `weight(sample_pk PK, date, measured_at_local, weight_g, body_fat_pct, source, fetched_at)`. A day can have several weigh-ins.
 - `sync_log(run_at, ok, message)`
 - `source_sync(source PK, last_success)`, with one row each for `steps`, `sleep` and `weight`
+- `nudge_log(sent_at, date, level, message)`
 - `schema_migrations(version PK, applied_at)`
 
 Values are stored in raw metric units (seconds, grams, metres) and converted only for
@@ -342,10 +435,10 @@ display. `fetched_at` and `run_at` are UTC ISO-8601. The `*_local` columns hold 
 time where the event happened. When a sync covers a window, it also removes activities and
 weigh-ins in that window that were deleted on Garmin.
 
-Schema changes are numbered migrations in `db.py`. Only `sync` applies them. `report` opens
-the database read-only, and if the schema is behind it exits 1 with "Database needs upgrade —
-run `garmin-steps sync`". The 0.2.1 upgrade adds `source_sync`, seeded from `sync_log`, and
-keeps all existing data.
+Schema changes are numbered migrations in `db.py`. Only `sync` applies them. `report` and
+`nudge` never do: if the schema is behind they exit 1 with "Database needs upgrade — run
+`garmin-steps sync`". `report` and `nudge --dry-run` open the database read-only, and
+`nudge` writes only to `nudge_log`. Upgrades keep all existing data.
 
 ## Development
 

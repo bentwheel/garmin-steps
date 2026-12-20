@@ -6,7 +6,7 @@ from datetime import datetime, timedelta, timezone
 
 from conftest import LA, MON, day, la_morning
 
-from garmin_steps.report import build_report, fmt_duration, render_text, today_in, week_bounds
+from garmin_steps.report import build_report, fmt_duration, fmt_k, render_text, today_in, week_bounds
 
 
 def fresh_sync(d):
@@ -30,8 +30,8 @@ def test_monday_first_day_of_week(make_db, cfg):
     assert s["today_so_far"] == 1200  # informational only: not in completed
     assert r["stale"] is False
     text = render_text(r)
-    assert "(week starts today) — on pace" in text
-    assert "Today: 7,143 needed to stay on track (7 days left) · 1,200 so far" in text
+    assert "Steps: 0 this week (week starts today) — floor 50k: on pace · goal 80k: on pace" in text
+    assert "Today: 7,150 for the floor · 11,430 for the goal (7 days left) · 1,200 so far" in text
 
 
 def test_midweek_behind(make_db, cfg):
@@ -51,8 +51,8 @@ def test_example_from_spec(make_db, cfg):
     conn = make_db(steps={day(0): 7000, day(1): 7480, day(2): 7000}, syncs=fresh_sync(thu))
     r = report_for(conn, cfg, thu)
     lines = render_text(r).splitlines()
-    assert lines[0] == "Steps: 21,480 / 50,000 this week (Mon–Wed) — 51 ahead of pace"
-    assert lines[1] == "Today: 7,130 needed to stay on track (4 days left)"
+    assert lines[0] == "Steps: 21,480 this week (Mon–Wed) — floor 50k: on pace · goal 80k: 12,806 behind"
+    assert lines[1] == "Today: 7,130 for the floor · 14,630 for the goal (4 days left)"
 
 
 def test_ahead_of_pace(make_db, cfg):
@@ -72,8 +72,28 @@ def test_goal_already_met(make_db, cfg):
     assert s["completed"] == 55_000
     assert s["goal_met"] is True and s["needed_today"] == 0 and s["remaining"] == 0
     text = render_text(r)
-    assert "weekly goal met ✓" in text
-    assert "Today: nothing needed — weekly goal already met (2 days left)" in text
+    assert "— floor 50k: met ✓ · goal 80k: 2,143 behind" in text
+    assert "Today: 12,500 for the goal (2 days left)" in text
+    assert s["floor"]["met"] is True and s["goal"]["met"] is False
+
+
+def test_floor_and_goal_both_met(make_db, cfg):
+    sat = day(5)
+    conn = make_db(steps={day(i): 17_000 for i in range(5)}, syncs=fresh_sync(sat))
+    text = render_text(report_for(conn, cfg, sat))
+    assert "— floor 50k: met ✓ · goal 80k: met ✓" in text
+    assert "Today: nothing needed (2 days left)" in text
+
+
+def test_flat_step_fields_still_describe_the_floor(make_db, cfg):
+    s = report_for(make_db(steps={day(0): 9000}, syncs=fresh_sync(day(1))), cfg, day(1))["steps"]
+    for key in ("target", "remaining", "needed_today", "expected_by_now", "pace_delta", "pace_status"):
+        assert s[key] == s["floor"][key]
+    assert s["goal_met"] == s["floor"]["met"] and s["goal"]["target"] == 80_000
+
+
+def test_fmt_k():
+    assert [fmt_k(n) for n in (50_000, 52_500, 52_340, 120_000)] == ["50k", "52.5k", "52,340", "120k"]
 
 
 def test_exactly_meeting_target_counts_as_met(make_db, cfg):
@@ -167,7 +187,7 @@ def test_week_start_sunday(make_db, cfg):
 
 
 def test_custom_target(make_db, cfg):
-    cfg = dataclasses.replace(cfg, weekly_target=70_000)
+    cfg = dataclasses.replace(cfg, weekly_floor=70_000)
     conn = make_db(syncs=fresh_sync(MON))
     assert report_for(conn, cfg, MON)["steps"]["needed_today"] == 10_000
 
@@ -225,7 +245,7 @@ def test_json_schema_keys_are_stable(make_db, cfg):
     assert r["schema_version"] == 1
     assert set(r["steps"]) == {"target", "completed", "remaining", "needed_today", "goal_met",
                                "expected_by_now", "pace_delta", "pace_status", "today_so_far",
-                               "missing_dates", "daily"}
+                               "missing_dates", "daily", "floor", "goal"}
     assert set(r["workouts"]) == {"count", "duration_s", "by_type", "intensity_minutes"}
     assert set(r["last_week"]) == {"start", "end", "steps", "missing_dates", "workouts",
                                    "intensity_minutes"}

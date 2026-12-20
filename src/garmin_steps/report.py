@@ -2,6 +2,7 @@
 
 Definitions (report date D, in the configured timezone):
   week            = the 7 days starting on the most recent `week_start` day <= D
+  target          = the weekly floor; the weekly goal uses the same formulas
   completed       = sum(steps) over week days strictly before D
   days_elapsed    = number of week days before D (0 on the first day of the week)
   days_left       = 7 - days_elapsed (includes D)
@@ -126,11 +127,25 @@ def build_sources(conn: sqlite3.Connection, cfg: Config, now: datetime) -> dict:
     return sources
 
 
+def _target_progress(target: int, completed: int, days_elapsed: int) -> dict:
+    remaining = max(0, target - completed)
+    expected = target * days_elapsed / 7
+    pace_delta = round(completed - expected)
+    return {
+        "target": target,
+        "remaining": remaining,
+        "needed_today": math.ceil(remaining / (7 - days_elapsed)),
+        "met": completed >= target,
+        "expected_by_now": round(expected),
+        "pace_delta": pace_delta,
+        "pace_status": "ahead" if pace_delta > 0 else "behind" if pace_delta < 0 else "on_pace",
+    }
+
+
 def build_report(conn: sqlite3.Connection, cfg: Config, report_date: date | None = None,
                  now: datetime | None = None) -> dict:
     now = now or datetime.now(timezone.utc)
     d = report_date or today_in(cfg.tz, now)
-    target = cfg.weekly_target
 
     week_start, week_end = week_bounds(d, cfg.week_start)
     prev_start, prev_end = week_start - timedelta(days=7), week_start - timedelta(days=1)
@@ -141,10 +156,8 @@ def build_report(conn: sqlite3.Connection, cfg: Config, report_date: date | None
     days_left = 7 - days_elapsed
     completed = sum(_steps_of(daily, x) or 0 for x in before_d)
     missing = [x.isoformat() for x in before_d if _steps_of(daily, x) is None]
-    remaining = max(0, target - completed)
-    expected = target * days_elapsed / 7
-    pace_delta = round(completed - expected)
-    goal_met = completed >= target
+    floor = _target_progress(cfg.weekly_floor, completed, days_elapsed)
+    goal = _target_progress(cfg.weekly_goal, completed, days_elapsed)
     today_row = daily.get(d.isoformat())
 
     prev_days = _daterange(prev_start, prev_end)
@@ -182,14 +195,17 @@ def build_report(conn: sqlite3.Connection, cfg: Config, report_date: date | None
             "days_left": days_left,
         },
         "steps": {
-            "target": target,
+            # The flat fields predate the floor/goal split (0.3.0) and describe the floor.
+            "target": floor["target"],
             "completed": completed,
-            "remaining": remaining,
-            "needed_today": 0 if goal_met else math.ceil(remaining / days_left),
-            "goal_met": goal_met,
-            "expected_by_now": round(expected),
-            "pace_delta": pace_delta,
-            "pace_status": "ahead" if pace_delta > 0 else "behind" if pace_delta < 0 else "on_pace",
+            "remaining": floor["remaining"],
+            "needed_today": floor["needed_today"],
+            "goal_met": floor["met"],
+            "expected_by_now": floor["expected_by_now"],
+            "pace_delta": floor["pace_delta"],
+            "pace_status": floor["pace_status"],
+            "floor": floor,
+            "goal": goal,
             "today_so_far": today_row[0] if today_row else None,
             "missing_dates": missing,
             "daily": [
@@ -221,6 +237,15 @@ def fmt_duration(seconds: float) -> str:
     minutes = round(seconds / 60)
     h, m = divmod(minutes, 60)
     return f"{h}h {m}m" if h else f"{m}m"
+
+
+def fmt_k(n: int) -> str:
+    """50000 -> '50k', 52500 -> '52.5k', 52340 -> '52,340'."""
+    return f"{n / 1000:g}k" if n % 100 == 0 else f"{n:,}"
+
+
+def round_up_10(n: int) -> int:
+    return -(-n // 10) * 10
 
 
 def _dow(iso: str) -> str:
@@ -259,21 +284,19 @@ def _steps_lines(r: dict) -> list[str]:
     else:
         last = (date.fromisoformat(r["report_date"]) - timedelta(days=1)).isoformat()
         span = _dow(r["week"]["start"]) + ("" if elapsed == 1 else f"–{_dow(last)}")
-    if s["goal_met"]:
-        pace = "weekly goal met ✓"
-    elif s["pace_status"] == "on_pace":
-        pace = "on pace"
-    else:
-        pace = f"{abs(s['pace_delta']):,} {'ahead of' if s['pace_delta'] > 0 else 'behind'} pace"
-    first = f"Steps: {s['completed']:,} / {s['target']:,} this week ({span}) — {pace}"
+    def pace(p: dict) -> str:
+        return "met ✓" if p["met"] else f"{-p['pace_delta']:,} behind" if p["pace_delta"] < 0 else "on pace"
+
+    targets = (("floor", s["floor"]), ("goal", s["goal"]))
+    first = f"Steps: {s['completed']:,} this week ({span}) — " + " · ".join(
+        f"{name} {fmt_k(p['target'])}: {pace(p)}" for name, p in targets)
     if s["missing_dates"]:
         first += " · no data for " + ", ".join(_dow(x) for x in s["missing_dates"])
 
     left = f"{r['week']['days_left']} day{'s' if r['week']['days_left'] != 1 else ''} left"
-    if s["goal_met"]:
-        second = f"Today: nothing needed — weekly goal already met ({left})"
-    else:
-        second = f"Today: {s['needed_today']:,} needed to stay on track ({left})"
+    needed = " · ".join(f"{round_up_10(p['needed_today']):,} for the {name}"
+                        for name, p in targets if not p["met"])
+    second = f"Today: {needed or 'nothing needed'} ({left})"
     if s["today_so_far"] is not None:
         second += f" · {s['today_so_far']:,} so far"
     return [first, second]

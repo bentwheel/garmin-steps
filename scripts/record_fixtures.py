@@ -77,6 +77,7 @@ EXPECTED = {
     "weight_snapshot_empty": {},
     "daily_summaries": {
         ("data", 0, "calendarDate"): "2026-12-10",
+        ("data", 0, "wellnessChronology", "endTimestampGmt"): "2026-12-10T15:00:00.0",
         ("data", 0, "movement", "steps", "value"): 8123,
         ("data", 0, "movement", "steps", "goal"): 7000,
         ("data", 0, "intensityMinutes", "moderate"): 12,
