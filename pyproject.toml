@@ -1,7 +1,7 @@
 [project]
 name = "garmin-steps"
-version = "0.1.0"
-description = "Pull daily steps and workouts from Garmin Connect into SQLite and print a weekly step-goal report."
+version = "0.2.0"
+description = "Pull daily steps, workouts, sleep and weight from Garmin Connect into SQLite and print a weekly report."
 readme = "README.md"
 authors = [
     { name = "C. Seth Lester" }

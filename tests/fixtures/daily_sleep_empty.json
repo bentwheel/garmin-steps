@@ -1,0 +1,15 @@
+{
+  "_fixture_note": "Synthetic values. Key structure follows garminconnect 0.3.22 source/typed models; not yet recorded live. Regenerate with scripts/record_fixtures.py.",
+  "dailySleepDTO": {
+    "id": null,
+    "userProfilePK": 12345,
+    "calendarDate": "2026-12-11",
+    "sleepTimeSeconds": null,
+    "deepSleepSeconds": null,
+    "lightSleepSeconds": null,
+    "remSleepSeconds": null,
+    "awakeSleepSeconds": null,
+    "sleepStartTimestampLocal": null,
+    "sleepEndTimestampLocal": null
+  }
+}

@@ -1,4 +1,6 @@
 # Secrets / local state — never commit
+# Raw Garmin responses from scripts/record_fixtures.py contain personal health data
+tests/fixtures/raw/
 .env
 .env.*
 tokens/

@@ -1,14 +1,20 @@
 # garmin-steps
 
-A small CLI that pulls daily steps, intensity minutes and activities from Garmin Connect
-into SQLite, and prints a weekly step-goal report for an AI agent's morning briefing.
+A small CLI that pulls daily steps, intensity minutes, activities, sleep and weight from
+Garmin Connect into SQLite, and prints a weekly report for an AI agent's morning briefing.
+The text output is final and human-readable, so the agent can paste it as-is.
 
 ```
 $ garmin-steps report
 Steps: 21,480 / 50,000 this week (Mon–Wed) — 51 ahead of pace
 Today: 7,130 needed to stay on track (4 days left) · 1,240 so far
 Workouts: 3h 25m across 4 activities (2 run, 1 hike, 1 strength) · 95 intensity min · last week 4h 10m, 61,020 steps
+Sleep: 7h 12m last night (11:38p–7:02a), score 78 · deep 1h 20m, REM 1h 35m, light 4h 17m, awake 27m · HRV balanced (48 ms)
+Sleep week: avg 7h 1m, score 76 (last wk 7h 25m, score 80) · 2h 57m short of 8h/night over 3 nights
+Weight: 182.4 lb (2 days ago) · 7-day avg 182.9 over 3 days, down 0.6 vs prior week, down 2.1 vs 30 days ago
 ```
+
+A line is left out when its data doesn't exist, for example when you have no weigh-ins. Nothing is printed as "null".
 
 If the data is stale, the report begins with an extra line:
 
@@ -17,8 +23,8 @@ If the data is stale, the report begins with an extra line:
 ```
 
 - `garmin-steps login`: interactive login (email, password, MFA). Saves only OAuth tokens, never the password.
-- `garmin-steps sync [--days N]`: upserts the last N days (default 10) of daily stats and activities. It's idempotent, because Garmin revises recent days.
-- `garmin-steps report [--json] [--date YYYY-MM-DD]`: runs fully offline from the DB.
+- `garmin-steps sync [--days N]`: upserts the last N days (default 10) of daily stats, activities, sleep and weigh-ins. It's idempotent, because Garmin revises recent days.
+- `garmin-steps report [--json] [--date YYYY-MM-DD] [--section steps,workouts,sleep,weight]`: runs fully offline from the DB. The default is all sections.
 
 Uses [python-garminconnect](https://github.com/cyberjunky/python-garminconnect) 0.3.x (the
 post-March-2026 auth flow; it does not use `garth`). That library needs Python ≥ 3.12, so
@@ -64,7 +70,12 @@ garmin-steps login
   `Garmin auth expired — run `garmin-steps login``.
 - `garmin-steps login --force` discards the saved tokens and logs in again.
 
-Then run `garmin-steps sync && garmin-steps report`.
+Then backfill about five weeks of history, which the weight comparison against 30 days ago
+needs. After that, the daily 10-day sync is enough:
+
+```bash
+garmin-steps sync --days 45 && garmin-steps report
+```
 
 ## Scheduling the sync
 
@@ -108,6 +119,8 @@ Settings are read from `~/.config/garmin-steps/config.toml`, or from the file na
 | `week_start` | `GARMIN_STEPS_WEEK_START` | `monday` |
 | `tz` | `GARMIN_STEPS_TZ` | `America/Los_Angeles` |
 | `stale_hours` | `GARMIN_STEPS_STALE_HOURS` | `18` |
+| `sleep_target_hours` | `GARMIN_STEPS_SLEEP_TARGET_HOURS` | `8` |
+| `weight_unit` | `GARMIN_STEPS_WEIGHT_UNIT` | `lb` (or `kg`). This affects display only, because weights are stored in grams. |
 
 ## Report logic
 
@@ -122,12 +135,45 @@ For report date **D**, which defaults to today in `tz`:
 - **workouts**: activities dated from the week start through D. The total is the sum of `duration`. `count` and a per-type breakdown are also reported.
 - **intensity minutes**: from the week start through D. `total = moderate + 2 × vigorous`, Garmin-style, and the raw values are also given.
 - **last_week**: total steps, workout time and intensity minutes for the previous full week.
-- **stale**: true when there has been no successful sync in the last `stale_hours`, or when D−1 has no step data.
+- **stale**: true when there has been no successful sync in the last `stale_hours`, or when D−1 has no step data. A missing night of sleep or a missing weigh-in never makes the report stale.
+
+### Sleep
+
+Each night is dated by Garmin's `calendarDate`, which is the morning you woke up.
+
+- **last night**: the sleep row dated D. It shows total sleep, bed→wake times, sleep score,
+  the deep/REM/light/awake breakdown, and the HRV status and overnight average when Garmin
+  provides them. If the row is missing, the report says "last night's sleep not synced yet".
+  That's normal when the watch hasn't synced since you woke up.
+- **this week**: nights dated from the week start through D. It reports the night count,
+  average duration and average score, compared with last week's averages.
+- **sleep debt**: `Σ (target − actual)` over the nights recorded this week. A negative value
+  is a surplus. The text says how many nights were counted.
+- The sleep lines are left out entirely when there's no sleep data for the last 14 days or
+  for either week.
+
+### Weight
+
+Weigh-ins are sparse, so the report never interpolates between them.
+
+- **Daily means**: when a day has several weigh-ins, their mean is that day's value for averages.
+- **latest**: the most recent weigh-in on or before D, and how many days ago it was.
+- **last 7 days / prior 7 days**: the average of daily means over D−6..D and D−13..D−7. The
+  weigh-in counts and the number of days with a weigh-in are reported.
+- **vs 30 days**: uses the weigh-in day nearest D−30, within ±3 days. If two days are equally
+  near, the earlier one wins. The change is the latest day's mean minus that day's mean. It's
+  left out if there's no weigh-in in that range.
+- **lapsed**: when there's been no weigh-in for 14 or more days, the text shows one short line
+  ("no weigh-in in N days") instead of trend numbers.
 
 ## JSON schema (`report --json`, `schema_version` 1)
 
 Field names and meanings stay stable within a `schema_version`. Fields may be added, but
-changing or removing one bumps the version.
+changing or removing one bumps the version. 0.2.0 added `sleep`, `weight` and `sections`
+without changing any existing field.
+
+`--section` keeps the top-level metadata (everything up to `week`) and only the chosen
+sections. `last_week` is included whenever `steps` or `workouts` is.
 
 ```jsonc
 {
@@ -174,7 +220,42 @@ changing or removing one bumps the version.
     "missing_dates": [],
     "workouts": {"count": 5, "duration_s": 15000},
     "intensity_minutes": {"moderate": 120, "vigorous": 40, "total": 200}
-  }
+  },
+  "sleep": {
+    "target_hours": 8.0,
+    "has_recent_data": true,            // any night in the last 14 days
+    "last_night": {                     // null if D's night isn't synced
+      "date": "2026-12-10",             // calendarDate = morning you woke up
+      "start_local": "2026-12-09 23:38:00", "end_local": "2026-12-10 07:02:00",
+      "total_s": 25920, "deep_s": 4800, "light_s": 15420, "rem_s": 5700, "awake_s": 1620,
+      "score": 78,                      // nullable, as are all fields below
+      "avg_overnight_hrv": 48.0,        // ms
+      "hrv_status": "BALANCED"          // Garmin's label, e.g. BALANCED, UNBALANCED, LOW
+    },
+    "this_week": {
+      "start": "2026-12-07", "end": "2026-12-10",
+      "nights": 3, "avg_total_s": 25260, "avg_score": 76,   // averages null if nights = 0
+      "sleep_debt_s": 10620             // + short of target, - surplus
+    },
+    "last_week": {"start": "2026-11-30", "end": "2026-12-06",
+                  "nights": 7, "avg_total_s": 26700, "avg_score": 80}
+  },
+  "weight": {
+    "unit": "lb",                       // display unit for every non-_g value below
+    "latest": {                         // null if no weigh-in on or before D
+      "date": "2026-12-08", "measured_at_local": "2026-12-08 07:05:00",
+      "weight_g": 82735, "weight": 182.4, "body_fat_pct": 21.3,   // body_fat_pct nullable
+      "days_ago": 2
+    },
+    "lapsed": false,                    // true if no weigh-in in 14+ days (or none at all)
+    "last_7_days":  {"start": "2026-12-04", "end": "2026-12-10", "weigh_ins": 4,
+                     "days_with_weigh_ins": 3, "avg_g": 82962, "avg": 182.9},  // avg null if none
+    "prior_7_days": {"start": "2026-11-27", "end": "2026-12-03", "weigh_ins": 2,
+                     "days_with_weigh_ins": 2, "avg_g": 83234, "avg": 183.5},
+    "change_vs_prior_week": -0.6,       // null unless both windows have data
+    "vs_30_days": {"reference_date": "2026-11-09", "reference": 184.5, "change": -2.1}  // or null
+  },
+  "sections": ["steps", "workouts", "sleep", "weight"]
 }
 ```
 
@@ -182,7 +263,7 @@ changing or removing one bumps the version.
 
 | code | meaning |
 | --- | --- |
-| 0 | success (a stale report still exits 0; check `stale`) |
+| 0 | success (a stale report still exits 0; check `stale`). A partial sync also exits 0: steps were saved, but sleep and/or weight failed. It prints a warning to stderr and logs `PARTIAL: …` in `sync_log`. |
 | 1 | error (network failure, or no database yet for `report`) |
 | 2 | usage or config error |
 | 3 | Garmin auth expired. Run `garmin-steps login` |
@@ -190,22 +271,41 @@ changing or removing one bumps the version.
 
 ## Being polite to Garmin
 
-Each `sync` makes one session from saved tokens and then two data requests:
-`get_daily_summaries` (one per 28 days) and `get_activities_by_date` (paginated by 20). If
-Garmin returns HTTP 429, the sync waits 30s and then 120s, then gives up until the next
-scheduled run. Auth failures never retry, and `sync` never falls back to a password login.
+Each `sync` opens one session from saved tokens and then makes these requests:
+
+- `get_daily_summaries`: one request per 28 days.
+- `get_activities_by_date`: paginated, 20 activities per request.
+- `get_weight_snapshot`: one request per 28 days.
+- `get_daily_sleep`: one request per date in the window, 0.5s apart. Sleep has no verified
+  range endpoint. That's 10 requests with the default window.
+
+If Garmin returns HTTP 429, the sync waits 30s and then 120s, then gives up. Any fetches
+still pending are skipped until the next scheduled run. Auth failures never retry, and
+`sync` never falls back to a password login.
+
+Steps and activities are the core of a sync. If weight or sleep fails, everything that did
+arrive is still saved and the run is logged as partial. Staleness is based on the core data
+only.
 
 ## Data
 
 The SQLite tables are:
 
-- `daily(date PK, steps, step_goal, moderate_min, vigorous_min, fetched_at)`
+- `daily(date PK, steps, step_goal, moderate_min, vigorous_min, resting_hr, fetched_at)`
 - `activities(activity_id PK, date, type, name, start_local, duration_s, distance_m, calories, fetched_at)`
+- `sleep(date PK, sleep_start_local, sleep_end_local, total_s, deep_s, light_s, rem_s, awake_s, sleep_score, avg_overnight_hrv, hrv_status, fetched_at)`
+- `weight(sample_pk PK, date, measured_at_local, weight_g, body_fat_pct, source, fetched_at)`. A day can have several weigh-ins.
 - `sync_log(run_at, ok, message)`
+- `schema_migrations(version PK, applied_at)`
 
-Timestamps are UTC ISO-8601. An activity's `date` is the local date of its `startTimeLocal`.
-When a sync covers a window, it also removes any activities in that window that were deleted
-on Garmin.
+Values are stored in raw metric units (seconds, grams, metres) and converted only for
+display. `fetched_at` and `run_at` are UTC ISO-8601. The `*_local` columns hold wall-clock
+time where the event happened. When a sync covers a window, it also removes activities and
+weigh-ins in that window that were deleted on Garmin.
+
+Schema changes are numbered migrations in `db.py`. `sync` and `report` apply any pending
+ones automatically when they open the database. The 0.1.0 → 0.2.0 upgrade adds
+`daily.resting_hr` and the `sleep` and `weight` tables, and keeps all existing data.
 
 ## Development
 
@@ -214,5 +314,18 @@ uv sync          # includes pytest
 uv run pytest
 ```
 
-The tests use fixture DBs and a fake Garmin client, so they need no network access or
-credentials.
+The tests use fixture DBs and a fake Garmin client that serves the JSON responses in
+[tests/fixtures/](tests/fixtures/), so they need no network access or credentials.
+
+To refresh those fixtures from your own account, run:
+
+```bash
+uv run python scripts/record_fixtures.py --date 2026-12-10   # a date with a recorded night
+```
+
+It makes three read-only requests. The raw responses go to `tests/fixtures/raw/`, which is
+gitignored because it contains your health data. The scrubbed copies keep Garmin's key
+structure but replace every value: identifiers and text are redacted, numbers are zeroed,
+and the fields the parser reads are set to synthetic test values. The script also reports
+any field the parser expects that the live response doesn't contain. Re-run `uv run pytest`
+afterwards.

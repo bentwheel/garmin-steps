@@ -1,0 +1,45 @@
+{
+  "_fixture_note": "Synthetic values. Key structure follows garminconnect 0.3.22 source/typed models; not yet recorded live. Regenerate with scripts/record_fixtures.py.",
+  "dailySleepDTO": {
+    "id": 12345,
+    "userProfilePK": 12345,
+    "calendarDate": "2026-12-10",
+    "sleepTimeSeconds": 25920,
+    "napTimeSeconds": 0,
+    "sleepWindowConfirmed": true,
+    "sleepStartTimestampGMT": 1796888280000,
+    "sleepEndTimestampGMT": 1796914920000,
+    "sleepStartTimestampLocal": 1796859480000,
+    "sleepEndTimestampLocal": 1796886120000,
+    "deepSleepSeconds": 4800,
+    "lightSleepSeconds": 15420,
+    "remSleepSeconds": 5700,
+    "awakeSleepSeconds": 1620,
+    "avgSleepHRV": 47.0,
+    "avgSpO2": 95.0,
+    "averageRespirationValue": 14.0,
+    "sleepScores": {
+      "overall": {
+        "value": 78,
+        "qualifierKey": "FAIR"
+      },
+      "totalDuration": {
+        "qualifierKey": "FAIR"
+      },
+      "deepPercentage": {
+        "value": 19,
+        "qualifierKey": "GOOD"
+      }
+    }
+  },
+  "sleepMovement": [
+    {
+      "startGMT": "2026-12-10T07:38:00.0",
+      "endGMT": "2026-12-10T07:39:00.0",
+      "activityLevel": 0.0
+    }
+  ],
+  "avgOvernightHrv": 48.0,
+  "hrvStatus": "BALANCED",
+  "restingHeartRate": 54
+}

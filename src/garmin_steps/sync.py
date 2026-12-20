@@ -4,16 +4,19 @@ from __future__ import annotations
 
 import sqlite3
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Callable
 
 from . import db
 from .config import Config
-from .garmin import call_with_backoff
+from .garmin import RateLimited, call_with_backoff
 
 # Garmin's usersummary range endpoints cap a request at 28 days.
 CHUNK_DAYS = 28
+
+# Pause between the per-date sleep requests (sleep has no verified range endpoint).
+SLEEP_PACING_S = 0.5
 
 
 @dataclass
@@ -23,13 +26,27 @@ class SyncResult:
     days: int
     activities: int
     removed: int
+    sleep_nights: int | None = None  # None = not fetched (failed or skipped)
+    weigh_ins: int | None = None
+    failures: list[str] = field(default_factory=list)
+
+    @property
+    def partial(self) -> bool:
+        return bool(self.failures)
 
     def message(self) -> str:
         msg = (
             f"synced {self.start}..{self.end}: {self.days} daily rows, "
             f"{self.activities} activities"
         )
-        return msg + (f", removed {self.removed} deleted activities" if self.removed else "")
+        msg += f", removed {self.removed} deleted activities" if self.removed else ""
+        if self.weigh_ins is not None:
+            msg += f", {self.weigh_ins} weigh-ins"
+        if self.sleep_nights is not None:
+            msg += f", {self.sleep_nights} nights of sleep"
+        if self.failures:
+            msg += "; PARTIAL: " + "; ".join(self.failures)
+        return msg
 
 
 def _int_or_none(value: Any) -> int | None:
@@ -47,6 +64,65 @@ def parse_daily(record: dict) -> dict | None:
         "step_goal": _int_or_none(record.get("dailyStepGoal")),
         "moderate_min": _int_or_none(record.get("moderateIntensityMinutes")),
         "vigorous_min": _int_or_none(record.get("vigorousIntensityMinutes")),
+        "resting_hr": _int_or_none(record.get("restingHeartRate")),
+    }
+
+
+def _local_from_ms(local_ms: Any, gmt_ms: Any, tz) -> str | None:
+    """Garmin "local" epoch-ms fields encode wall-clock time as if it were UTC.
+
+    Prefer them (they reflect where you actually were); fall back to the GMT
+    field converted into the configured TZ.
+    """
+    if local_ms is not None:
+        dt = datetime.fromtimestamp(local_ms / 1000, timezone.utc)
+    elif gmt_ms is not None:
+        dt = datetime.fromtimestamp(gmt_ms / 1000, timezone.utc).astimezone(tz)
+    else:
+        return None
+    return dt.strftime("%Y-%m-%d %H:%M:%S")
+
+
+def parse_sleep(resp: Any, tz) -> dict | None:
+    """Map one get_daily_sleep response to a `sleep` row (None if no night recorded)."""
+    if not isinstance(resp, dict):
+        return None
+    dto = resp.get("dailySleepDTO") or {}
+    day = dto.get("calendarDate")
+    if not day or dto.get("sleepTimeSeconds") is None:
+        return None  # Garmin returns an all-null DTO for nights without data
+    score = ((dto.get("sleepScores") or {}).get("overall") or {}).get("value")
+    hrv = resp.get("avgOvernightHrv")
+    return {
+        "date": str(day)[:10],
+        "sleep_start_local": _local_from_ms(
+            dto.get("sleepStartTimestampLocal"), dto.get("sleepStartTimestampGMT"), tz),
+        "sleep_end_local": _local_from_ms(
+            dto.get("sleepEndTimestampLocal"), dto.get("sleepEndTimestampGMT"), tz),
+        "total_s": _int_or_none(dto.get("sleepTimeSeconds")),
+        "deep_s": _int_or_none(dto.get("deepSleepSeconds")),
+        "light_s": _int_or_none(dto.get("lightSleepSeconds")),
+        "rem_s": _int_or_none(dto.get("remSleepSeconds")),
+        "awake_s": _int_or_none(dto.get("awakeSleepSeconds")),
+        "sleep_score": _int_or_none(score),
+        "avg_overnight_hrv": hrv if hrv is not None else dto.get("avgSleepHRV"),
+        "hrv_status": resp.get("hrvStatus"),
+    }
+
+
+def parse_weigh_in(record: dict, tz) -> dict | None:
+    """Map one get_weight_snapshot `dateWeightList` entry to a `weight` row."""
+    sample_pk = record.get("samplePk")
+    day = record.get("calendarDate")
+    if sample_pk is None or not day or record.get("weight") is None:
+        return None
+    return {
+        "sample_pk": int(sample_pk),
+        "date": str(day)[:10],
+        "measured_at_local": _local_from_ms(record.get("date"), record.get("timestampGMT"), tz),
+        "weight_g": float(record["weight"]),  # Garmin reports grams
+        "body_fat_pct": record.get("bodyFat"),
+        "source": record.get("sourceType"),
     }
 
 
@@ -97,6 +173,35 @@ def fetch_activities(client: Any, start: date, end: date, sleep: Callable[[float
     return list(rows.values())
 
 
+def fetch_weight(client: Any, start: date, end: date, tz, sleep: Callable[[float], None]) -> list[dict]:
+    rows: dict[int, dict] = {}
+    chunk_start = start
+    while chunk_start <= end:
+        chunk_end = min(chunk_start + timedelta(days=CHUNK_DAYS - 1), end)
+        resp = call_with_backoff(
+            client.get_weight_snapshot, chunk_start.isoformat(), chunk_end.isoformat(), sleep=sleep
+        )
+        for record in (resp or {}).get("dateWeightList") or []:
+            row = parse_weigh_in(record, tz) if isinstance(record, dict) else None
+            if row:
+                rows[row["sample_pk"]] = row
+        chunk_start = chunk_end + timedelta(days=1)
+    return list(rows.values())
+
+
+def fetch_sleep(client: Any, start: date, end: date, tz, sleep: Callable[[float], None]) -> list[dict]:
+    rows = []
+    day = start
+    while day <= end:
+        if day > start:
+            sleep(SLEEP_PACING_S)
+        row = parse_sleep(call_with_backoff(client.get_daily_sleep, day.isoformat(), sleep=sleep), tz)
+        if row:
+            rows.append(row)
+        day += timedelta(days=1)
+    return rows
+
+
 def run_sync(
     conn: sqlite3.Connection,
     client: Any,
@@ -105,7 +210,11 @@ def run_sync(
     now: datetime | None = None,
     sleep: Callable[[float], None] = time.sleep,
 ) -> SyncResult:
-    """Fetch both datasets first, then write them in a single transaction."""
+    """Sync steps/activities (core), then weight and sleep.
+
+    Core failures raise. Weight/sleep failures are recorded in result.failures and
+    don't discard the data that did arrive; a 429 skips any remaining fetches.
+    """
     now = now or datetime.now(timezone.utc)
     end = now.astimezone(cfg.tz).date()
     start = end - timedelta(days=days - 1)
@@ -116,4 +225,27 @@ def run_sync(
     with conn:
         db.upsert_daily(conn, daily_rows, now)
         removed = db.replace_activities(conn, start, end, activity_rows, now)
-    return SyncResult(start, end, len(daily_rows), len(activity_rows), removed)
+    result = SyncResult(start, end, len(daily_rows), len(activity_rows), removed)
+
+    rate_limited = False
+    for name in ("weight", "sleep"):
+        if rate_limited:
+            result.failures.append(f"{name} skipped after rate limit")
+            continue
+        try:
+            if name == "weight":
+                weight_rows = fetch_weight(client, start, end, cfg.tz, sleep)
+                with conn:
+                    db.replace_weight(conn, start, end, weight_rows, now)
+                result.weigh_ins = len(weight_rows)
+            else:
+                sleep_rows = fetch_sleep(client, start, end, cfg.tz, sleep)
+                with conn:
+                    db.upsert_sleep(conn, sleep_rows, now)
+                result.sleep_nights = len(sleep_rows)
+        except RateLimited as e:
+            rate_limited = True
+            result.failures.append(f"{name} failed: rate limited ({e})")
+        except Exception as e:
+            result.failures.append(f"{name} failed: {type(e).__name__}: {e}")
+    return result

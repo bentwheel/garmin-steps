@@ -1,0 +1,49 @@
+{
+  "_fixture_note": "Synthetic values. Key structure follows garminconnect 0.3.22 source/typed models; not yet recorded live. Regenerate with scripts/record_fixtures.py.",
+  "startDate": "2026-12-04",
+  "endDate": "2026-12-10",
+  "dateWeightList": [
+    {
+      "samplePk": 1001,
+      "date": 1796713500000,
+      "calendarDate": "2026-12-08",
+      "weight": 82735.0,
+      "bmi": 25.1,
+      "bodyFat": 21.3,
+      "bodyWater": null,
+      "boneMass": null,
+      "muscleMass": null,
+      "sourceType": "INDEX_SCALE",
+      "timestampGMT": 1796742300000,
+      "weightDelta": null
+    },
+    {
+      "samplePk": 1002,
+      "date": 1796766000000,
+      "calendarDate": "2026-12-08",
+      "weight": 83189.0,
+      "bmi": 25.1,
+      "bodyFat": null,
+      "bodyWater": null,
+      "boneMass": null,
+      "muscleMass": null,
+      "sourceType": "MANUAL",
+      "timestampGMT": 1796794800000,
+      "weightDelta": null
+    },
+    {
+      "samplePk": 1003,
+      "date": 1796885400000,
+      "calendarDate": "2026-12-10",
+      "weight": 82554.0,
+      "bmi": 25.1,
+      "bodyFat": 21.1,
+      "bodyWater": null,
+      "boneMass": null,
+      "muscleMass": null,
+      "sourceType": "INDEX_SCALE",
+      "timestampGMT": 1796914200000,
+      "weightDelta": null
+    }
+  ]
+}

@@ -1,0 +1,16 @@
+{
+  "_fixture_note": "Synthetic values. Key structure follows garminconnect 0.3.22 source/typed models; not yet recorded live. Regenerate with scripts/record_fixtures.py.",
+  "data": [
+    {
+      "userProfileId": 12345,
+      "calendarDate": "2026-12-10",
+      "totalSteps": 8123,
+      "dailyStepGoal": 7000,
+      "moderateIntensityMinutes": 12,
+      "vigorousIntensityMinutes": 4,
+      "restingHeartRate": 54,
+      "totalDistanceMeters": 6300,
+      "activeKilocalories": 410.0
+    }
+  ]
+}

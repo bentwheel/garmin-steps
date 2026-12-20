@@ -9,6 +9,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 ENV_PREFIX = "GARMIN_STEPS_"
+WEIGHT_UNITS = ("lb", "kg")
 WEEKDAYS = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
 
 
@@ -24,6 +25,8 @@ class Config:
     week_start: int = 0  # 0 = Monday ... 6 = Sunday (date.weekday() numbering)
     tz: ZoneInfo = ZoneInfo("America/Los_Angeles")
     stale_hours: float = 18.0
+    sleep_target_hours: float = 8.0
+    weight_unit: str = "lb"  # display only; weights are stored in grams
 
 
 def _xdg(var: str, fallback: str) -> Path:
@@ -52,6 +55,13 @@ def _parse_tz(value: str) -> ZoneInfo:
         raise ConfigError(f"unknown timezone {value!r}") from e
 
 
+def _parse_weight_unit(value: str) -> str:
+    unit = str(value).strip().lower()
+    if unit not in WEIGHT_UNITS:
+        raise ConfigError(f"weight_unit must be one of {', '.join(WEIGHT_UNITS)}, got {value!r}")
+    return unit
+
+
 def _parse_positive(key: str, value, cast):
     try:
         number = cast(value)
@@ -74,7 +84,8 @@ def load_config(path: Path | None = None, env: dict[str, str] | None = None) -> 
         except tomllib.TOMLDecodeError as e:
             raise ConfigError(f"invalid TOML in {path}: {e}") from e
 
-    keys = ("db_path", "tokens_dir", "weekly_target", "week_start", "tz", "stale_hours")
+    keys = ("db_path", "tokens_dir", "weekly_target", "week_start", "tz", "stale_hours",
+            "sleep_target_hours", "weight_unit")
     unknown = set(raw) - set(keys)
     if unknown:
         raise ConfigError(f"unknown key(s) in {path}: {', '.join(sorted(unknown))}")
@@ -91,4 +102,6 @@ def load_config(path: Path | None = None, env: dict[str, str] | None = None) -> 
         week_start=parse_week_start(raw.get("week_start", "monday")),
         tz=_parse_tz(raw.get("tz", "America/Los_Angeles")),
         stale_hours=_parse_positive("stale_hours", raw.get("stale_hours", 18), float),
+        sleep_target_hours=_parse_positive("sleep_target_hours", raw.get("sleep_target_hours", 8), float),
+        weight_unit=_parse_weight_unit(raw.get("weight_unit", "lb")),
     )
