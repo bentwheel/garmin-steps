@@ -4,8 +4,8 @@
 #   deploy/nudge-cron.sh CMD [ARGS...]      # CMD gets the message on stdin
 #   deploy/nudge-cron.sh cat                # just print it
 #
-# CMD doesn't run when there's nothing to say. A failed sync doesn't stop the check: the
-# data then gets old, and `nudge` says so instead of alerting on it.
+# CMD doesn't run when there's nothing to say. A failed sync doesn't stop the check: `nudge`
+# then works from the last synced data and says how old it is.
 set -euo pipefail
 
 (( $# )) || { echo "usage: $0 CMD [ARGS...]" >&2; exit 2; }

@@ -92,10 +92,24 @@ MIGRATIONS: list[tuple[int, list[str]]] = [
         """CREATE TABLE nudge_log (
             sent_at       TEXT NOT NULL,
             date          TEXT NOT NULL,  -- local day the message was about
-            level         TEXT NOT NULL,  -- NUDGE, PUSH, OUT_OF_REACH or STALE
+            level         TEXT NOT NULL,  -- NUDGE, PUSH, OUT_OF_REACH, STALE (pre-0.3.2), RECAP, DONE, WEEK_COMPLETE
             message       TEXT NOT NULL
         )""",
         "CREATE INDEX nudge_log_date ON nudge_log(date)",
+    ]),
+    # 5: one row per real `nudge` run (0.3.2). nudge_log keeps the messages sent.
+    (5, [
+        """CREATE TABLE nudge_runs (
+            run_at             TEXT NOT NULL,     -- UTC
+            date               TEXT NOT NULL,     -- local day evaluated
+            level              TEXT NOT NULL,     -- OK, NUDGE, PUSH, OUT_OF_REACH, RECAP, DONE, WEEK_COMPLETE
+            today_steps        INTEGER,           -- NULL: no data for today
+            needed             INTEGER NOT NULL,  -- today's floor share (goal share once the floor is secured)
+            data_through       TEXT,              -- UTC freshness of the data used; NULL: none
+            sent               INTEGER NOT NULL,  -- 1 if the message was printed
+            suppressed_reason  TEXT               -- why a message wasn't sent; NULL otherwise
+        )""",
+        "CREATE INDEX nudge_runs_date ON nudge_runs(date)",
     ]),
 ]
 SCHEMA_VERSION = MIGRATIONS[-1][0]
@@ -310,6 +324,17 @@ def log_nudge(conn: sqlite3.Connection, sent_at: datetime, day: date, level: str
     conn.execute(
         "INSERT INTO nudge_log (sent_at, date, level, message) VALUES (?, ?, ?, ?)",
         (utc_iso(sent_at), day.isoformat(), level, message),
+    )
+
+
+def log_nudge_run(conn: sqlite3.Connection, run_at: datetime, day: date, level: str,
+                  today_steps: int | None, needed: int, data_through: datetime | None, sent: bool,
+                  suppressed_reason: str | None) -> None:
+    conn.execute(
+        "INSERT INTO nudge_runs (run_at, date, level, today_steps, needed, data_through, sent, "
+        "suppressed_reason) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        (utc_iso(run_at), day.isoformat(), level, today_steps, needed,
+         data_through and utc_iso(data_through), int(sent), suppressed_reason),
     )
 
 

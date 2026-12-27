@@ -32,7 +32,7 @@ hasn't synced successfully in more than 36 hours, the report says so on its own 
 - `garmin-steps login`: interactive login (email, password, MFA). Saves only OAuth tokens, never the password.
 - `garmin-steps sync [--days N]`: upserts the last N days (default 10) of daily stats, activities, sleep and weigh-ins. It's idempotent, because Garmin revises recent days.
 - `garmin-steps report [--json] [--date YYYY-MM-DD] [--section steps,workouts,sleep,weight]`: runs fully offline and opens the DB read-only. The default is all sections.
-- `garmin-steps nudge [--now ISO] [--json] [--dry-run] [--sentinel]`: prints a one-line alert when the weekly step floor is at risk, and otherwise nothing (or `NO_ALERT` with `--sentinel`). See [Nudges](#nudges).
+- `garmin-steps nudge [--now ISO] [--json] [--dry-run] [--sentinel]`: prints a one-line message when one is due (an alert that the weekly step floor is at risk, a daily recap, or "today's share is done"), and otherwise nothing (or `NO_ALERT` with `--sentinel`). See [Nudges](#nudges).
 
 Uses [python-garminconnect](https://github.com/cyberjunky/python-garminconnect) 0.3.x (the
 post-March-2026 auth flow; it does not use `garth`). That library needs Python ≥ 3.12, so
@@ -206,19 +206,21 @@ Weigh-ins are sparse, so the report never interpolates between them.
 
 ## Nudges
 
-`garmin-steps nudge` checks whether today's steps keep the weekly floor within reach. It reads
-only the database, so run `garmin-steps sync --days 1` first. When there's nothing to say it
+`garmin-steps nudge` checks today's steps against the weekly floor and goal. It reads only
+the database, so run `garmin-steps sync --days 1` first. When there's nothing to say it
 prints nothing and exits 0.
 
 ```
 👟 5,150 more steps today keeps the 50k floor on track. That's ~50 min of walking.
+✅ Today's floor share is done: 7,200 steps today, 16,200 this week. The 80k goal still needs 63,800.
+📋 Step recap: last sync 08:00, 600 steps so far. Week through yesterday: 9,000. Today's share: 6,840 for the 50k floor, 11,840 for the 80k goal.
 ```
 
 ### Output
 
 | situation | stdout | stderr | exit code |
 | --- | --- | --- | --- |
-| alert to send, including a stale-data notice | the message | empty | 0 |
+| message to send (any level below except `OK`) | the message | empty | 0 |
 | nothing to send (`OK` or suppressed) | empty, or exactly `NO_ALERT` with `--sentinel` | empty | 0 |
 | error: no database, schema behind, bad config | empty | the reason | non-zero |
 
@@ -228,56 +230,77 @@ and anything else that sends stdout whenever it isn't empty.
 
 ### Levels
 
-The first match wins. *Elapsed* is the fraction of the active window that has passed, and
-*needed* is today's share of the floor (`needed_today` above).
+The first match wins. *Floor share* and *goal share* are today's `needed_today` for each
+target (see [Report logic](#report-logic)). *Elapsed* is the fraction of the active window
+that has passed. *Data age* is measured from `daily.data_through`, the end of the watch
+data Garmin has; it is old when it is more than 3 hours behind.
 
 | level | when | message |
 | --- | --- | --- |
-| `OK` | The floor is already secured, or `today ≥ needed × elapsed × 0.8` | none |
+| `WEEK_COMPLETE` | The goal was secured before today | once a week: the week total. Nothing else is sent for the rest of the week. |
+| `DONE` | Today's steps ≥ today's floor share. Once the floor was secured before today, the goal share instead. | once a day, whatever the data age: today's steps, the week total, and what the goal still needs. Nothing else is sent for the rest of the day. |
+| `RECAP` | No data from today yet, or the data is old and today is behind pace (one of the three alerts below would fire) | once a day: the last sync time, the week total through yesterday, and today's floor and goal shares. It says "no sync since yesterday" only when the last sync was yesterday, and names the day when it was earlier. |
+| `OK` | The floor is secured, or `today ≥ floor share × elapsed × 0.8` | none |
 | `OUT_OF_REACH` | `max_reasonable_daily` on every remaining day, today included, would still miss the floor | the best achievable total |
 | `PUSH` | Today is projected to end at `today / elapsed`, and each day after it would then need more than `max_reasonable_daily`. On the last day of the week: the floor would be missed. | firmer |
 | `NUDGE` | Otherwise behind pace | friendly |
 
+Once the day's `RECAP` is out, old data goes through the normal levels, and an alert on it
+ends with "(as of 14:00 sync)" (or "(as of yesterday 22:10 sync)"). Old data never silences an
+alert when you're behind. Old data that says `OK` stays silent, because steps only go up.
+
 Each alert gives the steps still needed today and the walking time, using your median cadence
 over all synced walks (105 steps/min if there are none). For `OUT_OF_REACH`, the steps are
-those left to reach `max_reasonable_daily`. The wording rotates daily. If an earlier day this
-week has no step data it counts as 0, and the message says which day.
-
-If an alert is due but the watch data is more than 3 hours old, the output is a `STALE` notice
-instead: "Your watch hasn't synced since 11:45, so I can't check today's steps." Old data that
-already says `OK` stays silent, because steps only go up.
+those left to reach `max_reasonable_daily`. The alert wording rotates daily. If an earlier day
+this week has no step data it counts as 0, and alerts and the recap say which day.
 
 ### Suppression
 
 - Nothing is sent outside `active_window`. Both ends are inclusive.
-- Each level is sent at most once a day, and only a higher level can follow
-  (`NUDGE` → `PUSH` → `OUT_OF_REACH`). After `OUT_OF_REACH`, the day is quiet.
-- At most 3 messages are sent per day, counting the `STALE` notice.
+- `DONE` and `RECAP` are sent at most once a day, and `WEEK_COMPLETE` at most once a week.
+  After `DONE` or `WEEK_COMPLETE`, the rest of the day is quiet.
+- Each alert level is sent at most once a day, and only a higher one can follow
+  (`NUDGE` → `PUSH` → `OUT_OF_REACH`). After `OUT_OF_REACH`, no more alerts that day.
+- At most 3 alerts are sent per day. `DONE`, `WEEK_COMPLETE` and `RECAP` don't count.
 
-Printing an alert records it in `nudge_log` as sent. `--dry-run` doesn't record. `--json`
-does, and always prints the full evaluation, with or without `--sentinel`:
+Every run, sent or not, adds a row to `nudge_runs`, and a printed message is also recorded in
+`nudge_log`. `--dry-run` writes nothing. `--json` writes like a normal run, and always prints
+the full evaluation, with or without `--sentinel`:
 
 ```jsonc
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "evaluated_at": "2026-12-07T14:45:00-08:00", "date": "2026-12-07",
-  "level": "NUDGE",                     // OK | NUDGE | PUSH | OUT_OF_REACH | STALE
+  "level": "NUDGE",                     // WEEK_COMPLETE | DONE | RECAP | OK | NUDGE | PUSH | OUT_OF_REACH
   "message": "👟 5,150 more …",          // null when OK; still present when suppressed
   "send": true,                         // whether the plain command prints the message
   "sentinel": false,                    // the opposite: true if `--sentinel` would print NO_ALERT
   "suppressed": false, "suppressed_reason": null,
   "sent_today": [],                     // levels sent earlier today
   "numbers": {
-    "weekly_floor": 50000, "completed": 0, "missing_dates": [], "days_left": 7,
-    "today_so_far": 2000, "floor_needed_today": 7143, "floor_secured": false,
-    "window_elapsed": 0.5, "pace_threshold": 2858, "projected_today": 4000,
+    "weekly_floor": 50000, "weekly_goal": 80000, "completed": 0, "missing_dates": [], "days_left": 7,
+    "today_so_far": 2000,               // null: no row for today
+    "week_total": 2000,                 // completed + today
+    "floor_needed_today": 7143, "goal_needed_today": 11429,
+    "share_of": "floor",                // what DONE is measured against: floor | goal | null (week complete)
+    "share_today": 7143,
+    "goal_remaining": 78000,            // goal - week_total, at least 0
+    "floor_secured": false,
+    "window_elapsed": 0.5, "pace_threshold": 2858,
+    "pace_level": "NUDGE",              // OK | NUDGE | PUSH | OUT_OF_REACH, before DONE/RECAP
+    "projected_today": 4000,
     "max_reasonable_daily": 15000, "best_achievable_total": 105000,
     "steps_to_go_today": 5143, "walking_minutes": 49,
     "cadence_spm": 105, "cadence_walks": 0,   // walks behind the median; 0 = default cadence
-    "data_as_of": "2026-12-07T14:45:00-08:00", "data_age_hours": 0.0
+    "data_as_of": "2026-12-07T14:45:00-08:00", "data_age_hours": 0.0,
+    "data_stale": false,                // data_age_hours > 3, or no data
+    "has_today_data": true
   }
 }
 ```
+
+Schema version 2 (0.3.2) replaced the `STALE` level with `RECAP`, added `DONE` and
+`WEEK_COMPLETE`, and added the `numbers` fields from `weekly_goal` on.
 
 To try it at another time of day without side effects:
 `garmin-steps nudge --dry-run --json --now 2026-12-07T18:00`. Without an offset, the time is
@@ -440,7 +463,8 @@ The SQLite tables are:
 - `weight(sample_pk PK, date, measured_at_local, weight_g, body_fat_pct, source, fetched_at)`. A day can have several weigh-ins.
 - `sync_log(run_at, ok, message)`
 - `source_sync(source PK, last_success)`, with one row each for `steps`, `sleep` and `weight`
-- `nudge_log(sent_at, date, level, message)`
+- `nudge_log(sent_at, date, level, message)`: every message `nudge` printed. Rows from before 0.3.2 may have level `STALE`.
+- `nudge_runs(run_at, date, level, today_steps, needed, data_through, sent, suppressed_reason)`: one row per `nudge` run that wasn't `--dry-run`. `needed` is today's floor share, or the goal share once the floor is secured. `data_through` is the freshness of the data the run used.
 - `schema_migrations(version PK, applied_at)`
 
 Values are stored in raw metric units (seconds, grams, metres) and converted only for
@@ -451,7 +475,7 @@ weigh-ins in that window that were deleted on Garmin.
 Schema changes are numbered migrations in `db.py`. Only `sync` applies them. `report` and
 `nudge` never do: if the schema is behind they exit 1 with "Database needs upgrade — run
 `garmin-steps sync`". `report` and `nudge --dry-run` open the database read-only, and
-`nudge` writes only to `nudge_log`. Upgrades keep all existing data.
+`nudge` writes only to `nudge_log` and `nudge_runs`. Upgrades keep all existing data.
 
 ## Development
 

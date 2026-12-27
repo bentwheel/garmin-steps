@@ -1,4 +1,4 @@
-"""`garmin-steps nudge`: levels, pace boundaries, suppression and stale data."""
+"""`garmin-steps nudge`: levels, pace boundaries, DONE, RECAP, suppression and run logging."""
 
 from __future__ import annotations
 
@@ -97,9 +97,9 @@ def test_out_of_reach_on_an_already_big_day(week, cfg):
     assert "16,000 steps today is a great day" in r["message"]
 
 
-@pytest.mark.parametrize("completed, today", [(50_000, 0), (45_000, 5000), (80_000, 0)])
-def test_floor_secured_is_silent(week, cfg, completed, today):
-    r = evaluate(week(FRI, completed, today), cfg, at(FRI, "21:00"))
+@pytest.mark.parametrize("completed, today", [(50_000, 0), (60_000, 0), (79_999, 0)])
+def test_floor_secured_before_today_is_silent(week, cfg, completed, today):
+    r = evaluate(week(FRI, completed, today, data_at="20:00"), cfg, at(FRI, "21:00"))
     assert (r["level"], r["message"], r["send"], r["suppressed"]) == ("OK", None, False, False)
     assert r["numbers"]["floor_secured"] is True
 
@@ -177,13 +177,18 @@ def test_quiet_after_out_of_reach(week, cfg):
     assert (r["level"], r["suppressed_reason"]) == ("PUSH", "a higher level was already sent today")
 
 
-def test_three_messages_a_day_including_stale_notice(week, cfg):
+def test_cap_counts_only_alerts(week, cfg, monkeypatch):
     conn = week(FRI, 4999, 0)
     with conn:
-        for name in ("STALE", "NUDGE", "PUSH"):
+        for name in ("RECAP", "NUDGE", "PUSH"):
             db.log_nudge(conn, at(FRI, "10:00"), FRI, name, "x")
     r = run_nudge(conn, cfg, at(FRI, HALF))
-    assert (r["level"], r["suppressed_reason"]) == ("OUT_OF_REACH", "3 messages already sent today")
+    assert (r["level"], r["send"]) == ("OUT_OF_REACH", True)  # RECAP doesn't count
+    monkeypatch.setattr(nudge, "MAX_PER_DAY", 2)
+    with conn:
+        conn.execute("DELETE FROM nudge_log WHERE level = 'OUT_OF_REACH'")
+    r = run_nudge(conn, cfg, at(FRI, HALF))
+    assert r["suppressed_reason"] == "2 alerts already sent today"
 
 
 def test_dry_run_does_not_record(week, cfg):
@@ -191,38 +196,235 @@ def test_dry_run_does_not_record(week, cfg):
     for _ in range(2):
         assert run_nudge(conn, cfg, at(MON, HALF), dry_run=True)["send"] is True
     assert conn.execute("SELECT COUNT(*) FROM nudge_log").fetchone() == (0,)
+    assert conn.execute("SELECT COUNT(*) FROM nudge_runs").fetchone() == (0,)
 
 
-# ------------------------------------------------------------------ stale data
+# ------------------------------------------------------------------ old data and RECAP
 
-def test_stale_data_replaces_the_alert_once(week, cfg):
+def test_old_data_while_behind_recaps_once_then_alerts_with_sync_time(week, cfg):
     conn = week(MON, today=0, data_at="11:45")
     assert level(conn, cfg, at(MON, "14:45")) == "NUDGE"  # exactly 3h old is still fine
     r = run_nudge(conn, cfg, at(MON, "14:46"))
-    assert r["level"] == "STALE" and r["send"]
-    assert r["message"] == "⌚ Your watch hasn't synced since 11:45, so I can't check today's steps."
-    assert run_nudge(conn, cfg, at(MON, "15:46"))["suppressed_reason"] == "STALE already sent today"
-    # Once the watch syncs, real alerts resume.
-    r = run_nudge(week(MON, today=0, data_at="16:00"), cfg, at(MON, "16:30"))
-    assert r["level"] == "NUDGE" and r["send"]
+    assert r["level"] == "RECAP" and r["send"]
+    assert r["message"].startswith("📋 Step recap: last sync 11:45, 0 steps so far. New week")
+    r = run_nudge(conn, cfg, at(MON, "15:46"))
+    assert (r["level"], r["send"]) == ("NUDGE", True)
+    assert r["message"].endswith(" (as of 11:45 sync)")
+    # Fresh data: no suffix, and no second RECAP.
+    r = run_nudge(week(MON, today=0, data_at="17:00"), cfg, at(MON, "17:30"))
+    assert r["level"] == "NUDGE" and not r["message"].endswith("sync)")
+    assert r["suppressed_reason"] == "NUDGE already sent today"
 
 
-def test_stale_data_that_is_already_on_pace_stays_silent(week, cfg):
-    assert level(week(MON, today=9000, data_at="10:00"), cfg, at(MON, "20:00")) == "OK"
+def test_old_data_that_is_already_on_pace_stays_silent(week, cfg):
+    r = run_nudge(week(MON, today=9000, data_at="10:00"), cfg, at(MON, "20:00"))
+    assert r["level"] == "DONE"  # 9,000 >= 7,143, whatever the data age
+    r = run_nudge(week(MON, today=6000, data_at="10:00"), cfg, at(MON, "20:00"))
+    assert (r["level"], r["send"], r["suppressed_reason"]) == ("OK", False, None)  # pace: 5,079
 
 
-def test_stale_when_today_has_no_row(week, cfg):
+def test_recap_after_morning_sync(week, cfg):
+    """Synced at 8am, checked at 1:30pm: data from today, 5.5h old, behind pace."""
     tue = day(1)
-    conn = week(tue, 0, today=None)
+    conn = week(tue, 9000, 600, data_at="08:00")
+    r = run_nudge(conn, cfg, at(tue, "13:30"))
+    assert (r["level"], r["send"]) == ("RECAP", True)
+    assert r["message"] == ("📋 Step recap: last sync 08:00, 600 steps so far. Week through yesterday: "
+                            "9,000. Today's share: 6,840 for the 50k floor, 11,840 for the 80k goal.")
+    assert "yesterday" not in r["message"].split(".")[0]
+    assert r["numbers"]["has_today_data"] is True and r["numbers"]["data_age_hours"] == 5.5
+
+
+def test_recap_when_today_has_no_row(week, cfg):
+    tue = day(1)
+    conn = week(tue, 9000, today=None)
     with conn:
         conn.execute("UPDATE daily SET data_through = ?", (db.utc_iso(at(MON, "22:10")),))
-    r = evaluate(conn, cfg, at(tue, HALF))
-    assert r["level"] == "STALE" and "since 22:10 on Mon Dec 7," in r["message"]
+    r = run_nudge(conn, cfg, at(tue, "09:00"))
+    assert r["level"] == "RECAP" and r["send"] and r["numbers"]["has_today_data"] is False
+    assert r["message"].startswith("📋 Step recap: no sync since yesterday 22:10. Week through yesterday: 9,000.")
+    # Recap sent: still no data, but behind pace now, so the alert goes out with the sync time.
+    r = run_nudge(conn, cfg, at(tue, "12:00"))
+    assert (r["level"], r["send"]) == ("NUDGE", True)
+    assert r["message"].endswith(" (as of yesterday 22:10 sync)")
+
+
+def test_recap_when_no_data_even_on_pace(week, cfg):
+    """No data from today triggers RECAP even before anything is due."""
+    tue = day(1)
+    conn = week(tue, 9000, today=None)
+    r = evaluate(conn, cfg, at(tue, "08:00"))
+    assert (r["numbers"]["pace_level"], r["level"]) == ("OK", "RECAP")
+
+
+def test_recap_names_the_day_when_older_than_yesterday(week, cfg):
+    wed = day(2)
+    conn = week(wed, 9000, today=None)
+    with conn:
+        conn.execute("UPDATE daily SET data_through = ?", (db.utc_iso(at(MON, "22:10")),))
+    r = evaluate(conn, cfg, at(wed, HALF))
+    assert r["message"].startswith("📋 Step recap: no sync since Mon Dec 7 22:10.")
+    assert "since yesterday" not in r["message"]
 
 
 def test_no_data_at_all(cfg):
-    r = evaluate(db.connect(cfg.db_path), cfg, at(MON, HALF))
-    assert r["level"] == "STALE" and r["numbers"]["data_as_of"] is None and "hasn't synced yet" in r["message"]
+    conn = db.connect(cfg.db_path)
+    r = run_nudge(conn, cfg, at(MON, HALF))
+    assert r["level"] == "RECAP" and r["numbers"]["data_as_of"] is None
+    assert r["message"].startswith("📋 Step recap: no watch data synced yet. New week")
+    r = run_nudge(conn, cfg, at(MON, "15:00"))
+    assert r["level"] == "NUDGE" and r["message"].endswith(" (no synced data)")
+
+
+def test_pre_0_3_2_stale_notice_counts_as_todays_recap(week, cfg):
+    conn = week(MON, today=0, data_at="10:00")
+    with conn:
+        db.log_nudge(conn, at(MON, "13:01"), MON, "STALE", "x")
+    assert level(conn, cfg, at(MON, HALF)) == "NUDGE"
+
+
+def test_behind_at_630pm_on_old_data(week, cfg):
+    """Recap already went out at lunch; at 6:30pm the data is still from 2pm and you're behind."""
+    thu = day(3)
+    conn = week(thu, 20_000, 3000, data_at="14:00")
+    with conn:
+        db.log_nudge(conn, at(thu, "13:00"), thu, "RECAP", "x")
+    r = run_nudge(conn, cfg, at(thu, "18:30"))
+    assert (r["level"], r["send"]) == ("NUDGE", True)
+    assert r["message"].endswith(" (as of 14:00 sync)")
+    assert r["numbers"]["data_age_hours"] == 4.5
+
+
+# ------------------------------------------------------------------ DONE and week complete
+
+def test_done_after_a_synced_walk_then_silent(week, cfg):
+    """Tue: 9,000 so far, floor share 6,834. A walk synced by 4:30pm covers it."""
+    tue = day(1)
+    r = run_nudge(week(tue, 9000, 2000, data_at="13:00"), cfg, at(tue, "13:30"))
+    assert r["level"] == "NUDGE" and r["send"]
+    conn = week(tue, 9000, 7200, data_at="16:20")
+    r = run_nudge(conn, cfg, at(tue, "16:30"))
+    assert (r["level"], r["send"]) == ("DONE", True)
+    assert r["message"] == ("✅ Today's floor share is done: 7,200 steps today, 16,200 this week. "
+                            "The 80k goal still needs 63,800.")
+    assert r["numbers"]["share_of"] == "floor" and r["numbers"]["share_today"] == 6834
+    for hhmm in ("17:30", "20:30"):  # data gets old: still quiet
+        r = run_nudge(conn, cfg, at(tue, hhmm))
+        assert (r["level"], r["send"], r["suppressed_reason"]) == ("DONE", False, "DONE already sent today")
+
+
+@pytest.mark.parametrize("today, data_at, expected", [(0, HALF, "NUDGE"), (0, "09:00", "RECAP")])
+def test_nothing_after_done_even_if_behind_again(week, cfg, today, data_at, expected):
+    """E.g. Garmin revised today's steps down after DONE went out."""
+    conn = week(MON, today=today, data_at=data_at)
+    with conn:
+        db.log_nudge(conn, at(MON, "13:00"), MON, "DONE", "x")
+    r = run_nudge(conn, cfg, at(MON, HALF))
+    assert (r["level"], r["send"], r["suppressed_reason"]) == (expected, False, "DONE already sent today")
+
+
+def test_done_is_sent_whatever_the_data_age(week, cfg):
+    tue = day(1)
+    r = run_nudge(week(tue, 9000, 7000, data_at="09:00"), cfg, at(tue, "19:00"))
+    assert (r["level"], r["send"]) == ("DONE", True) and r["numbers"]["data_stale"] is True
+
+
+def test_done_does_not_count_toward_the_cap_and_blocks_later_alerts(week, cfg):
+    tue = day(1)
+    conn = week(tue, 9000, 7000)
+    with conn:
+        for name in ("RECAP", "NUDGE", "PUSH"):
+            db.log_nudge(conn, at(tue, "10:00"), tue, name, "x")
+    assert run_nudge(conn, cfg, at(tue, HALF))["send"] is True
+
+
+def test_done_mentions_goal_reached(week, cfg):
+    r = evaluate(week(FRI, 70_000, 10_000), cfg, at(FRI, HALF))
+    assert r["level"] == "DONE" and r["numbers"]["share_of"] == "goal"
+    assert r["message"].endswith("80,000 this week. That's the 80k goal reached! 🎉")
+
+
+def test_floor_already_secured_measures_done_against_goal_share(week, cfg):
+    """Fri with 50,000 done: the floor is in, the goal needs 30,000 over 3 days."""
+    r = evaluate(week(FRI, 50_000, 9999), cfg, at(FRI, HALF))
+    assert (r["level"], r["message"]) == ("OK", None)
+    assert (r["numbers"]["share_of"], r["numbers"]["share_today"]) == ("goal", 10_000)
+    r = run_nudge(week(FRI, 50_000, 10_000), cfg, at(FRI, HALF))
+    assert (r["level"], r["send"]) == ("DONE", True)
+    assert r["message"] == ("✅ Today's goal share is done: 10,000 steps today, 60,000 this week. "
+                            "The 80k goal still needs 20,000.")
+    # A recap names the floor as secured.
+    r = evaluate(week(FRI, 50_000, today=None), cfg, at(FRI, HALF))
+    assert r["level"] == "RECAP"
+    assert r["message"].endswith("Today's share: the 50k floor is secured, 10,000 for the 80k goal.")
+
+
+def test_goal_already_secured_sends_week_complete_once_a_week(week, cfg):
+    conn = week(FRI, 80_000, 0)
+    r = run_nudge(conn, cfg, at(FRI, HALF))
+    assert (r["level"], r["send"]) == ("WEEK_COMPLETE", True)
+    assert r["message"] == ("🏆 Week complete: 80,000 steps through yesterday clears the 80k goal. "
+                            "Anything more is a bonus.")
+    r = run_nudge(conn, cfg, at(FRI, "16:00"))
+    assert (r["send"], r["suppressed_reason"]) == (False, "week complete already sent this week")
+    for d in (day(5), SUN):  # later days: quiet, even without data from today
+        r = run_nudge(week(d, 80_000, today=None), cfg, at(d, HALF))
+        assert (r["level"], r["send"], r["suppressed_reason"]) == (
+            "WEEK_COMPLETE", False, "week complete already sent this week")
+    # The next week starts fresh.
+    nxt = day(7)
+    r = run_nudge(week(nxt, 0, 0), cfg, at(nxt, HALF))
+    assert r["level"] == "NUDGE" and r["send"]
+
+
+def test_monday(week, cfg):
+    """A new week: nothing completed, yesterday belongs to last week."""
+    nxt = day(7)
+    conn = week(nxt, 0, today=None)
+    with conn:
+        conn.execute("UPDATE daily SET steps = 12000, data_through = ? WHERE date = ?",
+                     (db.utc_iso(at(SUN, "22:10")), SUN.isoformat()))
+        db.log_nudge(conn, at(SUN, "12:00"), SUN, "WEEK_COMPLETE", "x")  # last week's
+    r = run_nudge(conn, cfg, at(nxt, "09:00"))
+    assert (r["level"], r["send"]) == ("RECAP", True)
+    assert r["message"] == ("📋 Step recap: no sync since yesterday 22:10. New week, nothing counted yet. "
+                            "Today's share: 7,150 for the 50k floor, 11,430 for the 80k goal.")
+    assert r["numbers"]["completed"] == 0 and r["numbers"]["days_left"] == 7
+    r = run_nudge(week(nxt, 0, 7143), cfg, at(nxt, HALF))
+    assert (r["level"], r["send"]) == ("DONE", True)
+    assert "7,143 steps today, 7,143 this week. The 80k goal still needs 72,860." in r["message"]
+
+
+# ------------------------------------------------------------------ nudge_runs
+
+def test_every_real_run_is_recorded(week, cfg):
+    tue = day(1)
+    conn = week(tue, 9000, 600, data_at="08:00")
+    run_nudge(conn, cfg, at(tue, "13:30"))  # RECAP
+    run_nudge(conn, cfg, at(tue, "13:31"), dry_run=True)
+    run_nudge(conn, cfg, at(tue, "14:30"))  # NUDGE, old data
+    run_nudge(conn, cfg, at(tue, "14:31"))  # NUDGE again: suppressed
+    conn = week(tue, 9000, 9000, data_at="16:00")
+    run_nudge(conn, cfg, at(tue, "16:30"))  # DONE
+    run_nudge(conn, cfg, at(tue, "21:45"))  # outside the window
+    rows = conn.execute("SELECT run_at, date, level, today_steps, needed, data_through, sent, "
+                        "suppressed_reason FROM nudge_runs ORDER BY run_at").fetchall()
+    eight, four = db.utc_iso(at(tue, "08:00")), db.utc_iso(at(tue, "16:00"))
+    assert [r[2:] for r in rows] == [
+        ("RECAP", 600, 6834, eight, 1, None),
+        ("NUDGE", 600, 6834, eight, 1, None),
+        ("NUDGE", 600, 6834, eight, 0, "NUDGE already sent today"),
+        ("DONE", 9000, 6834, four, 1, None),
+        ("DONE", 9000, 6834, four, 0, "outside active window"),
+    ]
+    assert rows[0][:2] == (db.utc_iso(at(tue, "13:30")), tue.isoformat())
+    assert conn.execute("SELECT level FROM nudge_log").fetchall() == [("RECAP",), ("NUDGE",), ("DONE",)]
+
+
+def test_ok_runs_are_recorded_too(week, cfg):
+    conn = week(MON, today=5000)
+    run_nudge(conn, cfg, at(MON, HALF))
+    assert conn.execute("SELECT level, sent, suppressed_reason FROM nudge_runs").fetchall() == [("OK", 0, None)]
 
 
 def test_age_falls_back_to_fetch_time(week, cfg):
@@ -265,9 +467,14 @@ def test_wording_rotates_daily():
 
 def test_messages_stay_under_200_characters():
     worst = dict(gap="15,000", minutes=145, floor="52,345", so_far="14,990", needed="15,000", best="104,999")
-    suffix = " (No data for Mon, Tue, Wed, Thu, Fri, Sat.)"
+    suffix = " (No data for Mon, Tue, Wed, Thu, Fri, Sat.)" + " (as of Thu Dec 24 22:10 sync)"
     for template in (*(t for options in nudge.TEMPLATES.values() for t in options), nudge.BIG_DAY):
-        assert len(template.format(**worst) + suffix) < 200
+        assert len(template.format(**worst) + suffix) < 230
+    done = nudge.DONE.format(target="floor", so_far="104,990", week_total="104,990")
+    assert len(done + nudge.GOAL_LEFT.format(goal="152.3k", goal_left="104,990")) < 200
+    recap = nudge.RECAP.format(sync="last sync 14:05, 14,990 steps so far", week="Week through yesterday: 104,990.",
+                               shares="15,000 for the 52,345 floor, 15,000 for the 152,345 goal")
+    assert len(recap + " (No data for Mon, Tue, Wed, Thu, Fri, Sat.)") < 230
 
 
 # ------------------------------------------------------------------ CLI and cron wrapper
@@ -301,7 +508,7 @@ def test_output_with_and_without_sentinel(week, cfg, monkeypatch, capsys, flags,
         assert err == ""
         return out
 
-    week(MON, today=9000)
+    week(MON, today=5000)
     assert run(HALF) == silent_output                     # on pace
     week(MON, today=0)
     assert run("21:31") == silent_output                  # outside the active window
@@ -309,14 +516,14 @@ def test_output_with_and_without_sentinel(week, cfg, monkeypatch, capsys, flags,
     assert "more steps" in alert or "to go" in alert or "steps left" in alert
     assert "NO_ALERT" not in alert and len(alert.splitlines()) == 1
     assert run(HALF) == silent_output                     # already sent today
-    assert "hasn't synced since 14:45" in run("17:46")    # a stale notice is an alert
+    assert "last sync 14:45" in run("17:46")              # a recap is an alert
     assert run("17:47") == silent_output
 
 
 @pytest.mark.parametrize("flags", [[], ["--sentinel"]])
 def test_json_sentinel_mirrors_the_text_output(week, cfg, monkeypatch, capsys, flags):
     monkeypatch.setattr(cli, "load_config", lambda path: cfg)
-    for today, sentinel in ((9000, True), (0, False), (0, True)):  # on pace, alert, already sent
+    for today, sentinel in ((5000, True), (0, False), (0, True)):  # on pace, alert, already sent
         week(MON, today=today)
         assert cli.main(["nudge", "--json", "--now", f"2026-12-07T{HALF}", *flags]) == 0
         r = json.loads(capsys.readouterr().out)

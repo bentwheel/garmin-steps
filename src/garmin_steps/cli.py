@@ -166,12 +166,12 @@ def build_parser() -> argparse.ArgumentParser:
                         help="comma-separated: steps,workouts,sleep,weight (default: all)")
     report.set_defaults(func=cmd_report)
 
-    nudge = sub.add_parser("nudge", help="print an alert if the weekly step floor is at risk, else nothing "
-                                         "(offline; run `sync --days 1` first)")
+    nudge = sub.add_parser("nudge", help="print a step alert, recap or done message when one is due, "
+                                         "else nothing (offline; run `sync --days 1` first)")
     nudge.add_argument("--now", type=_datetime, help="evaluate at this ISO time (default: now; "
                                                      "configured TZ unless it has an offset)")
     nudge.add_argument("--json", action="store_true", help="always print the full evaluation (see README)")
-    nudge.add_argument("--dry-run", action="store_true", help="don't record the alert as sent")
+    nudge.add_argument("--dry-run", action="store_true", help="write nothing: no nudge_log, no nudge_runs")
     nudge.add_argument("--sentinel", action="store_true",
                        help="print NO_ALERT instead of nothing when there is no alert to send")
     nudge.set_defaults(func=cmd_nudge)

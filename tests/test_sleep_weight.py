@@ -226,7 +226,7 @@ def test_pre_0_2_db_upgrades_and_keeps_data(tmp_path):
     old.close()
 
     conn = db.connect(path)
-    assert db.schema_version(conn) == db.SCHEMA_VERSION == 4
+    assert db.schema_version(conn) == db.SCHEMA_VERSION == 5
     assert q(conn, "SELECT date, steps, resting_hr FROM daily") == [("2026-12-08", 9000, None)]
     assert q(conn, "SELECT activity_id, type FROM activities") == [(7, "running")]
     assert q(conn, "SELECT ok, message FROM sync_log") == [(1, "synced")]
@@ -234,11 +234,11 @@ def test_pre_0_2_db_upgrades_and_keeps_data(tmp_path):
     assert q(conn, "SELECT COUNT(*) FROM weight") == [(0,)]
     assert db.migrate(conn) == []  # idempotent
     conn.close()
-    assert db.schema_version(db.connect(path)) == 4
+    assert db.schema_version(db.connect(path)) == 5
 
 
 def test_fresh_db_is_current(tmp_path):
-    assert db.migrate(sqlite3.connect(tmp_path / "new.db")) == [1, 2, 3, 4]
+    assert db.migrate(sqlite3.connect(tmp_path / "new.db")) == [1, 2, 3, 4, 5]
 
 
 def test_report_refuses_old_db_until_sync_migrates_it(cfg, monkeypatch, capsys):
@@ -270,7 +270,7 @@ def test_migration_3_seeds_sources_from_sync_log(tmp_path, monkeypatch):
     db.log_sync(conn, t[1], True, base + ", 1 weigh-ins; PARTIAL: sleep failed: X: y")
     db.log_sync(conn, t[2], True, base + "; PARTIAL: weight failed: X: y; sleep failed: X: y")
     db.log_sync(conn, t[3], False, "auth expired: z")
-    assert db.migrate(conn) == [3, 4]
+    assert db.migrate(conn) == [3, 4, 5]
     assert db.source_last_success(conn) == {"steps": t[2], "sleep": t[0], "weight": t[1]}
 
 
@@ -533,7 +533,7 @@ def test_migration_already_applied_by_another_process(tmp_path, monkeypatch):
     old.executescript(PRE_0_2_SCHEMA)
     old.close()
     a, b = sqlite3.connect(path), sqlite3.connect(path)
-    assert db.migrate(a) == [1, 2, 3, 4]
+    assert db.migrate(a) == [1, 2, 3, 4, 5]
     # b read the version before a finished: simulate that stale read.
     monkeypatch.setattr(db, "schema_version", lambda conn: 0)
     assert db.migrate(b) == []  # re-checked under the lock: no duplicate ALTER TABLE
